@@ -173,6 +173,7 @@ Refer to the examples below or to the C++ API of [nanoflann::KDTreeSingleIndexAd
       * `L1` (Manhattan)
       * `L2` (**squared** Euclidean norm, favoring SSE2 optimization).
       * `L2_Simple` (**squared** Euclidean norm, for low-dimensionality data sets like point clouds).
+      * `Linf` (Chebyshev / L-infinity norm, `max_i |a_i - b_i|`; distances and search radii are plain, not squared).
     * `SO(2)` / `SO(3)` rotational groups and other non-Euclidean spaces are now
       handled exactly by the compile-time product-manifold metrics below. (The
       legacy `metric_SO2` / `metric_SO3` adaptors were removed in 2.0: they kept
@@ -196,7 +197,7 @@ Refer to the examples below or to the C++ API of [nanoflann::KDTreeSingleIndexAd
 
 ### 1.6. What can't *nanoflann* do?
 
-  * Use other distance metrics apart from L1, L2, and the compile-time product
+  * Use other distance metrics apart from L1, L2, L-infinity, and the compile-time product
     manifolds (R^n, SO(2), SO(3), SE(2), SE(3), S^N, tori, and products).
   * Only the C++ interface exists: there is no support for C, MATLAB or Python.
   * There is no automatic algorithm configuration (as described in the original Muja & Lowe's paper).
