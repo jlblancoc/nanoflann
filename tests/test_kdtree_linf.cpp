@@ -319,51 +319,64 @@ TEST(kdtree_linf, dynamic_add_remove_vs_bruteforce)
     }
 }
 
-TEST(kdtree_linf, incremental_add_remove_vs_bruteforce)
+/** Incremental index vs. brute force with interleaved adds/removes. A
+ *  compile-time DIM also caches the coordinates in each node, which is what the
+ *  NANOFLANN_INCREMENTAL_INNODE_DISTANCE path combines per axis; DIM=-1 goes
+ *  through evalMetric() instead. */
+template <int32_t DIM>
+void incremental_vs_bruteforce(const size_t dim)
 {
     using cloud_t = LinfCloud<double>;
     using tree_t  = nanoflann::KDTreeSingleIndexIncrementalAdaptor<
-        nanoflann::Linf_Adaptor<double, cloud_t, double, uint32_t>, cloud_t, -1, uint32_t>;
+        nanoflann::Linf_Adaptor<double, cloud_t, double, uint32_t>, cloud_t, DIM, uint32_t>;
 
-    for (const size_t dim : {size_t(2), size_t(3), size_t(6)})
+    std::mt19937       rng(static_cast<unsigned>(100 + dim));
+    cloud_t            cloud;
+    tree_t             index(static_cast<int32_t>(dim), cloud);
+    std::set<uint32_t> live;
+
+    for (int batch = 0; batch < 6; ++batch)
     {
-        std::mt19937       rng(static_cast<unsigned>(100 + dim));
-        cloud_t            cloud;
-        tree_t             index(static_cast<int32_t>(dim), cloud);
-        std::set<uint32_t> live;
+        const uint32_t start = static_cast<uint32_t>(cloud.pts.size());
+        for (int i = 0; i < 250; ++i) cloud.pts.push_back(random_point<double>(rng, dim, 15, 0.5));
+        const uint32_t end = static_cast<uint32_t>(cloud.pts.size()) - 1;
+        index.addPoints(start, end);
+        for (uint32_t i = start; i <= end; ++i) live.insert(i);
 
-        for (int batch = 0; batch < 6; ++batch)
+        std::vector<uint32_t> order(live.begin(), live.end());
+        std::shuffle(order.begin(), order.end(), rng);
+        for (size_t i = 0; i < order.size() / 4; ++i)
         {
-            const uint32_t start = static_cast<uint32_t>(cloud.pts.size());
-            for (int i = 0; i < 250; ++i)
-                cloud.pts.push_back(random_point<double>(rng, dim, 15, 0.5));
-            const uint32_t end = static_cast<uint32_t>(cloud.pts.size()) - 1;
-            index.addPoints(start, end);
-            for (uint32_t i = start; i <= end; ++i) live.insert(i);
+            index.removePoint(order[i]);
+            live.erase(order[i]);
+        }
+        ASSERT_EQ(index.size(), live.size());
 
-            std::vector<uint32_t> order(live.begin(), live.end());
-            std::shuffle(order.begin(), order.end(), rng);
-            for (size_t i = 0; i < order.size() / 4; ++i)
+        for (int t = 0; t < 30; ++t)
+        {
+            const std::vector<double> q = random_point<double>(rng, dim, 17, 0.5);
+            for (const size_t k : {size_t(1), size_t(7)})
             {
-                index.removePoint(order[i]);
-                live.erase(order[i]);
+                std::vector<uint32_t> idx(k);
+                std::vector<double>   dist(k);
+                const size_t          n = index.knnSearch(q.data(), k, idx.data(), dist.data());
+                check_knn(cloud, live, q.data(), k, n, idx.data(), dist.data());
             }
-            ASSERT_EQ(index.size(), live.size());
-
-            for (int t = 0; t < 30; ++t)
-            {
-                const std::vector<double> q = random_point<double>(rng, dim, 17, 0.5);
-                for (const size_t k : {size_t(1), size_t(7)})
-                {
-                    std::vector<uint32_t> idx(k);
-                    std::vector<double>   dist(k);
-                    const size_t          n = index.knnSearch(q.data(), k, idx.data(), dist.data());
-                    check_knn(cloud, live, q.data(), k, n, idx.data(), dist.data());
-                }
-                std::vector<nanoflann::ResultItem<uint32_t, double>> matches;
-                (void)index.radiusSearch(q.data(), 1.5, matches);
-                check_radius(cloud, live, q.data(), 1.5, matches);
-            }
+            std::vector<nanoflann::ResultItem<uint32_t, double>> matches;
+            (void)index.radiusSearch(q.data(), 1.5, matches);
+            check_radius(cloud, live, q.data(), 1.5, matches);
         }
     }
+}
+
+TEST(kdtree_linf, incremental_add_remove_vs_bruteforce)
+{
+    for (const size_t dim : {size_t(2), size_t(3), size_t(6)}) incremental_vs_bruteforce<-1>(dim);
+}
+
+TEST(kdtree_linf, incremental_fixed_dim_vs_bruteforce)
+{
+    incremental_vs_bruteforce<2>(2);
+    incremental_vs_bruteforce<3>(3);
+    incremental_vs_bruteforce<6>(6);
 }
