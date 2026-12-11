@@ -607,4 +607,105 @@ TEST(manifold, chord_angle_so3_rotation_angle)
     }
 }
 
+// ---------------------------------------------------------------------------
+//  Dynamic index (KDTreeSingleIndexDynamicAdaptor) with manifold metrics
+// ---------------------------------------------------------------------------
+namespace manifold_test
+{
+template <class Space, typename T>
+void run_dynamic_bruteforce_check(const size_t nPoints, const size_t nQueries, const size_t kNN)
+{
+    constexpr int               Dim = static_cast<int>(Space::ambient);
+    std::mt19937                rng(0xC0FFEEu);
+    std::vector<std::vector<T>> allPoints;
+    for (size_t i = 0; i < nPoints; ++i) allPoints.push_back(random_point<Space, T>(rng));
+
+    using metric_t = nanoflann::Manifold_Adaptor<Space, T, ManifoldCloud<T>, T, uint32_t>;
+    using index_t  = nanoflann::KDTreeSingleIndexDynamicAdaptor<metric_t, ManifoldCloud<T>, Dim>;
+
+    // Start empty and insert in chunks, so the points end up spread over
+    // several sub-trees, then remove every 7th point.
+    ManifoldCloud<T>  cloud;
+    index_t           index(Space::ambient, cloud, {10});
+    std::vector<bool> removed(nPoints, false);
+    while (cloud.pts.size() < nPoints)
+    {
+        const size_t first = cloud.pts.size();
+        const size_t last  = std::min(nPoints, first + 97) - 1;
+        for (size_t i = first; i <= last; ++i) cloud.pts.push_back(allPoints[i]);
+        index.addPoints(static_cast<uint32_t>(first), static_cast<uint32_t>(last));
+    }
+    for (size_t i = 0; i < nPoints; i += 7)
+    {
+        index.removePoint(i);
+        removed[i] = true;
+    }
+
+    for (size_t q = 0; q < nQueries; ++q)
+    {
+        const std::vector<T> query = random_point<Space, T>(rng);
+
+        std::vector<uint32_t>                nn_idx(kNN);
+        std::vector<T>                       d2(kNN);
+        nanoflann::KNNResultSet<T, uint32_t> rs(kNN);
+        rs.init(nn_idx.data(), d2.data());
+        index.findNeighbors(rs, query.data());
+        ASSERT_EQ(rs.size(), kNN);
+
+        std::vector<T> bf;
+        for (size_t i = 0; i < nPoints; ++i)
+        {
+            if (!removed[i]) bf.push_back(reference_dist<Space, T>(query, cloud.pts[i]));
+        }
+        std::sort(bf.begin(), bf.end());
+
+        const T tol = std::is_same<T, float>::value ? T(1e-3) : T(1e-7);
+        for (size_t k = 0; k < kNN; ++k)
+        {
+            EXPECT_FALSE(removed[nn_idx[k]]);
+            ASSERT_NEAR(
+                static_cast<double>(bf[k]), static_cast<double>(d2[k]), static_cast<double>(tol))
+                << "Space dim=" << Dim << " query #" << q << " neighbor #" << k;
+        }
+    }
+}
+}  // namespace manifold_test
+
+// A query near +pi whose nearest neighbor is near -pi, on the dynamic index.
+// The far (left) child also holds -1.0, so the Euclidean cut bound to that
+// edge is larger than the distance to the best point in the near child.
+TEST(manifold, dynamic_SO2_wraparound_regression)
+{
+    using namespace nanoflann;
+    using T = double;
+    manifold_test::ManifoldCloud<T> cloud;
+    cloud.pts.push_back({T(-3.1)});
+    cloud.pts.push_back({T(-1.0)});
+    cloud.pts.push_back({T(1.0)});
+    cloud.pts.push_back({T(2.0)});
+
+    using metric_t = Manifold_Adaptor<SO2, T, manifold_test::ManifoldCloud<T>, T, uint32_t>;
+    using index_t  = KDTreeSingleIndexDynamicAdaptor<metric_t, manifold_test::ManifoldCloud<T>, 1>;
+    index_t index(1, cloud, {2});
+
+    const T                   query[1] = {T(3.14)};
+    uint32_t                  idx;
+    T                         d2;
+    KNNResultSet<T, uint32_t> rs(1);
+    rs.init(&idx, &d2);
+    index.findNeighbors(rs, query);
+
+    EXPECT_EQ(idx, 0u) << "must return the wrap-around neighbor near -pi";
+    const T expected = manifold_test::wrap_angle<T>(T(3.14) - T(-3.1));
+    EXPECT_NEAR(d2, expected * expected, 1e-9);
+}
+
+TEST(manifold, dynamic_vs_bruteforce)
+{
+    manifold_test::run_dynamic_bruteforce_check<nanoflann::SO2, double>(2000, 500, 5);
+    manifold_test::run_dynamic_bruteforce_check<nanoflann::SO3, double>(2000, 500, 5);
+    manifold_test::run_dynamic_bruteforce_check<nanoflann::SE2, double>(2000, 500, 5);
+    manifold_test::run_dynamic_bruteforce_check<nanoflann::SE3, float>(2000, 500, 5);
+}
+
 #endif  // NANOFLANN_HAS_MANIFOLDS

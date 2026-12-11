@@ -185,9 +185,10 @@ Refer to the examples below or to the C++ API of [nanoflann::KDTreeSingleIndexAd
       (3D directions / bearings), and arbitrary `Product<...>` (e.g.
       `Product<Rn<3>, S2>` for oriented points). Use the synthesized
       `nanoflann::Manifold_Adaptor<Space, T, Dataset>` (or `metric_Manifold<Space>`)
-      as the distance type. Supported by both the static `KDTreeSingleIndexAdaptor`
-      and the incremental `KDTreeSingleIndexIncrementalAdaptor` (and its MT
-      wrapper). See `examples/manifold_se3_example.cpp`,
+      as the distance type. Supported by the static `KDTreeSingleIndexAdaptor`,
+      the dynamic `KDTreeSingleIndexDynamicAdaptor`, and the incremental
+      `KDTreeSingleIndexIncrementalAdaptor` (and its MT wrapper). See
+      `examples/manifold_se3_example.cpp`,
       `examples/manifold_s2_example.cpp`, and
       `examples/manifold_se3_incremental_example.cpp`. Opt out with
       `NANOFLANN_NO_MANIFOLDS`.
