@@ -3337,7 +3337,21 @@ class KDTreeSingleIndexDynamicAdaptor_
         // Fill it with zeros.
         assign(dists, this->veclen(*this), static_cast<typename distance_vector_t::value_type>(0));
         DistanceType dist = this->computeInitialDistances(*this, vec, dists);
-        this->searchLevel(result, vec, Base::nodes_.data(), dist, dists, epsError);
+#if defined(NANOFLANN_HAS_MANIFOLDS)
+        if constexpr (is_manifold_metric<Distance>::value)
+        {
+            // Same topology-aware search as KDTreeSingleIndexAdaptor: the
+            // Euclidean searchLevel() over-prunes across the +/-pi seam and
+            // ignores the quaternion double cover.
+            typename Base::BoundingBox region(Base::root_bbox_);
+            this->searchLevelManifold(
+                result, vec, Base::nodes_.data(), dist, dists, region, epsError);
+        }
+        else
+#endif
+        {
+            this->searchLevel(result, vec, Base::nodes_.data(), dist, dists, epsError);
+        }
 
         if (searchParams.sorted) result.sort();
 
