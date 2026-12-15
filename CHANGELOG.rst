@@ -2,6 +2,66 @@
 Changelog for package nanoflann
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* README: remove the EOL Kilted row from the badges table
+* Merge pull request `#332 <https://github.com/jlblancoc/nanoflann/issues/332>`_ from jlblancoc/dedupe-findneighbors-search
+  Share the findNeighbors() search body of the static and dynamic indices
+* Share the findNeighbors() search body of the static and dynamic indices
+  KDTreeSingleIndexAdaptor and the dynamic sub-trees had two copies of the
+  same code (initial distances, then the Euclidean or the manifold search),
+  and the dynamic copy had missed the manifold case. Move it to a single
+  KDTreeBaseClass::searchFromRoot() helper so they cannot drift apart again.
+  Also check radius searches in the dynamic-index manifold test, document
+  manifold metric support in KDTreeSingleIndexDynamicAdaptor, and fix a
+  test comment: the sub-tree layout depends only on the point count, the
+  chunked insertion just adds rebuilds.
+* Merge pull request `#328 <https://github.com/jlblancoc/nanoflann/issues/328>`_ from physicalfleet-dev-team/linf-chebyshev-metric
+  Add Chebyshev (L-infinity) metric: Linf_Adaptor / metric_Linf
+* Merge pull request `#331 <https://github.com/jlblancoc/nanoflann/issues/331>`_ from jlblancoc/ci-fix-macos-and-hpp-lint
+  CI: replace the retired macos-14 runner and lint .hpp files
+* CI: replace the retired macos-14 runner and lint .hpp files
+  GitHub no longer supports the macos-14 runner image, so that job was
+  cancelled on every run. Build on macos-15 (C++11) and macos-26 (C++17)
+  instead, so the C++17 manifold tests also run with Apple clang: until
+  now the macOS jobs used the compiler's default standard and skipped them.
+  The clang-format check did not include the .hpp extension, so
+  include/nanoflann.hpp was never checked. Add it, and fix the one
+  misaligned line that the check now reports.
+* Merge pull request `#330 <https://github.com/jlblancoc/nanoflann/issues/330>`_ from thomas0829/fix-dynamic-index-manifold-search
+  Use the manifold search in KDTreeSingleIndexDynamicAdaptor
+* Use the manifold search in KDTreeSingleIndexDynamicAdaptor
+  The sub-trees of the dynamic index always ran the Euclidean
+  searchLevel(), even with a Manifold_Adaptor metric. That pruning is
+  wrong across the +/-pi seam of SO(2) and ignores the quaternion double
+  cover, so kNN and radius searches could miss the true neighbors.
+  Use searchLevelManifold() for manifold metrics, as the static index
+  already does, and add brute-force tests for the dynamic index.
+* Test Linf on the incremental index with a fixed DIM
+  The incremental test used DIM=-1, which keeps no per-node coordinate
+  cache, so the NANOFLANN_INCREMENTAL_INNODE_DISTANCE path that combines
+  per-axis distances by their maximum was never reached. Run the same
+  brute-force check with DIM=2/3/6 as well.
+* Add Chebyshev (L-infinity) metric: Linf_Adaptor / metric_Linf
+  The KD-tree search combined the per-dimension accum_dist() values of a
+  metric by summing them, which over-estimates the distance to a node for a
+  max-based metric and prunes branches holding the true neighbors (`#265 <https://github.com/jlblancoc/nanoflann/issues/265>`_).
+  Add an is_max_metric<> trait, false by default, and route the three places
+  that combine per-dimension contributions (computeInitialDistances(),
+  searchLevel() and the incremental searchLevelInc()) through small helpers
+  selected by overloading on it: they sum for the existing metrics and keep
+  the maximum for max metrics. Replacing a contribution with the maximum is
+  exact because the cut distance along a dimension never decreases on the
+  way down the tree. The generated code for L1, L2, L2_Simple and custom
+  metrics is unchanged.
+  Linf_Adaptor specializes the trait to true; its distances and radii are
+  plain (not squared) values. Covered by brute-force tests on the static,
+  dynamic and incremental indices.
+* Merge pull request `#327 <https://github.com/jlblancoc/nanoflann/issues/327>`_ from Sorg-plusplus/master
+  Rename local PI constant to prevent GLM macro name collision
+* Rename local PI constant to prevent GLM macro name collision
+* Contributors: Jose Luis Blanco-Claraco, PhysicalFleet, Sorg-plusplus, Ying-Chun Lee
+
 2.0.2 (2026-11-14)
 ------------------
 * Incremental index: faster searches by putting the fields they read first in INode.
