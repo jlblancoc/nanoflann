@@ -623,8 +623,8 @@ void run_dynamic_bruteforce_check(const size_t nPoints, const size_t nQueries, c
     using metric_t = nanoflann::Manifold_Adaptor<Space, T, ManifoldCloud<T>, T, uint32_t>;
     using index_t  = nanoflann::KDTreeSingleIndexDynamicAdaptor<metric_t, ManifoldCloud<T>, Dim>;
 
-    // Start empty and insert in chunks, so the points end up spread over
-    // several sub-trees, then remove every 7th point.
+    // Start empty and insert in chunks, so the sub-trees get merged and rebuilt
+    // several times, then remove every 7th point.
     ManifoldCloud<T>  cloud;
     index_t           index(Space::ambient, cloud, {10});
     std::vector<bool> removed(nPoints, false);
@@ -666,6 +666,21 @@ void run_dynamic_bruteforce_check(const size_t nPoints, const size_t nQueries, c
             ASSERT_NEAR(
                 static_cast<double>(bf[k]), static_cast<double>(d2[k]), static_cast<double>(tol))
                 << "Space dim=" << Dim << " query #" << q << " neighbor #" << k;
+        }
+
+        // Radius search with a radius between the k-th and (k+1)-th distances,
+        // so the expected result is exactly the k nearest points.
+        if (bf[kNN] - bf[kNN - 1] > 2 * tol)
+        {
+            const T                                         radius = (bf[kNN - 1] + bf[kNN]) / 2;
+            std::vector<nanoflann::ResultItem<uint32_t, T>> matches;
+            nanoflann::RadiusResultSet<T, uint32_t>         rrs(radius, matches);
+            index.findNeighbors(rrs, query.data());
+            ASSERT_EQ(matches.size(), kNN) << "Space dim=" << Dim << " query #" << q;
+            for (const auto& m : matches)
+            {
+                EXPECT_FALSE(removed[m.first]);
+            }
         }
     }
 }
