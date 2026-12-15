@@ -17,17 +17,19 @@ jobs:
       matrix:
         name:
           [
-            macos-14-clang,
             macos-15-clang,
+            macos-26-clang,
           ]
 
         build_type: [Release]
         include:
-          - name: macos-14-clang
-            os: macos-14
-
           - name: macos-15-clang
             os: macos-15
+            cxx_std: 11
+
+          - name: macos-26-clang
+            os: macos-26
+            cxx_std: 17
 
     steps:
       - name: Checkout
@@ -44,7 +46,10 @@ jobs:
 
       - name: CMake configure
         run: |
-          cmake -DCMAKE_VERBOSE_MAKEFILE=ON -S . -B build
+          cmake -DCMAKE_VERBOSE_MAKEFILE=ON \
+                -DCMAKE_CXX_STANDARD=${{ matrix.cxx_std }} \
+                -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+                -S . -B build
 
       - name: Build
         run: |

@@ -908,7 +908,7 @@ enum class CoordTopology : uint8_t
 template <typename Scalar>
 inline Scalar so2_signed_diff(const Scalar a, const Scalar b)
 {
-    const Scalar kPi   = pi_const<Scalar>();
+    const Scalar kPi  = pi_const<Scalar>();
     Scalar       diff = b - a;
     if (diff > kPi)
         diff -= 2 * kPi;

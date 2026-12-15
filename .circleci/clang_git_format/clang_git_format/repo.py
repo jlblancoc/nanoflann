@@ -30,7 +30,7 @@ class Repo(object):
         # Variable is used to decide what files is clang-format ultimately is
         # going to operate on
         self.langs_to_file_endings = {
-            "cpp": ["h", "hxx", "cpp", "cc", "cxx"],
+            "cpp": ["h", "hpp", "hxx", "cpp", "cc", "cxx"],
             "c": ["h", "c"],
             "objc": ["h", "mm"],
             "java": ["class", "java"],
