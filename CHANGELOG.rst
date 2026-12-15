@@ -2,8 +2,8 @@
 Changelog for package nanoflann
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.1.0 (2026-12-15)
+------------------
 * README: remove the EOL Kilted row from the badges table
 * Merge pull request `#332 <https://github.com/jlblancoc/nanoflann/issues/332>`_ from jlblancoc/dedupe-findneighbors-search
   Share the findNeighbors() search body of the static and dynamic indices
