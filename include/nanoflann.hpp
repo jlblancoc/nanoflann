@@ -2025,6 +2025,36 @@ class KDTreeBaseClass
         return true;
     }
 
+    /**
+     * Shared search body of the indices whose nodes live in nodes_ (static and
+     * dynamic sub-trees): manifold metrics need the topology-aware search, the
+     * Euclidean searchLevel() pruning is not admissible for them.
+     */
+    template <class RESULTSET>
+    void searchFromRoot(
+        RESULTSET& result, const ElementType* vec, const SearchParameters& searchParams) const
+    {
+        const Derived&     obj      = static_cast<const Derived&>(*this);
+        const DistanceType epsError = 1 + static_cast<DistanceType>(searchParams.eps);
+
+        distance_vector_t dists;
+        assign(dists, veclen(obj), static_cast<typename distance_vector_t::value_type>(0));
+        const DistanceType dist = computeInitialDistances(obj, vec, dists);
+#if defined(NANOFLANN_HAS_MANIFOLDS)
+        if constexpr (is_manifold_metric<Distance>::value)
+        {
+            // Mutable copy of the root region, carried down the recursion so the
+            // pruning bound is computed against full per-coordinate child arcs.
+            BoundingBox region(root_bbox_);
+            searchLevelManifold(result, vec, nodes_.data(), dist, dists, region, epsError);
+        }
+        else
+#endif
+        {
+            searchLevel(result, vec, nodes_.data(), dist, dists, epsError);
+        }
+    }
+
 #if defined(NANOFLANN_HAS_MANIFOLDS)
     /**
      * Exact search variant for product-manifold metrics. Identical in structure
@@ -3037,28 +3067,7 @@ class KDTreeSingleIndexAdaptor
             throw std::runtime_error(
                 "[nanoflann] findNeighbors() called before building the "
                 "index.");
-        DistanceType epsError = 1 + static_cast<DistanceType>(searchParams.eps);
-
-        // fixed or variable-sized container (depending on DIM)
-        distance_vector_t dists;
-        // Fill it with zeros.
-        auto zero = static_cast<typename RESULTSET::DistanceType>(0);
-        assign(dists, this->veclen(*this), zero);
-        DistanceType dist = this->computeInitialDistances(*this, vec, dists);
-#if defined(NANOFLANN_HAS_MANIFOLDS)
-        if constexpr (is_manifold_metric<Distance>::value)
-        {
-            // Carry a mutable copy of the root region down the recursion so the
-            // pruning bound is computed against full per-coordinate child arcs.
-            typename Base::BoundingBox region(Base::root_bbox_);
-            this->searchLevelManifold(
-                result, vec, Base::nodes_.data(), dist, dists, region, epsError);
-        }
-        else
-#endif
-        {
-            this->searchLevel(result, vec, Base::nodes_.data(), dist, dists, epsError);
-        }
+        this->searchFromRoot(result, vec, searchParams);
 
         if (searchParams.sorted) result.sort();
 
@@ -3440,28 +3449,7 @@ class KDTreeSingleIndexDynamicAdaptor_
         assert(vec);
         if (this->size(*this) == 0) return false;
         if (Base::nodes_.empty()) return false;
-        DistanceType epsError = 1 + static_cast<DistanceType>(searchParams.eps);
-
-        // fixed or variable-sized container (depending on DIM)
-        distance_vector_t dists;
-        // Fill it with zeros.
-        assign(dists, this->veclen(*this), static_cast<typename distance_vector_t::value_type>(0));
-        DistanceType dist = this->computeInitialDistances(*this, vec, dists);
-#if defined(NANOFLANN_HAS_MANIFOLDS)
-        if constexpr (is_manifold_metric<Distance>::value)
-        {
-            // Same topology-aware search as KDTreeSingleIndexAdaptor: the
-            // Euclidean searchLevel() over-prunes across the +/-pi seam and
-            // ignores the quaternion double cover.
-            typename Base::BoundingBox region(Base::root_bbox_);
-            this->searchLevelManifold(
-                result, vec, Base::nodes_.data(), dist, dists, region, epsError);
-        }
-        else
-#endif
-        {
-            this->searchLevel(result, vec, Base::nodes_.data(), dist, dists, epsError);
-        }
+        this->searchFromRoot(result, vec, searchParams);
 
         if (searchParams.sorted) result.sort();
 
@@ -3566,6 +3554,10 @@ class KDTreeSingleIndexDynamicAdaptor_
  * nanoflann::metric_L2, nanoflann::metric_L2_Simple, etc. \tparam DIM
  * Dimensionality of data points (e.g. 3 for 3D points) \tparam IndexType
  * Will be typically size_t or int
+ *
+ * \note Metrics: under C++17 this index also accepts the compile-time
+ *       product-manifold metrics (Manifold_Adaptor / metric_Manifold<Space>)
+ *       and, like the static index, returns exact nearest neighbors for them.
  */
 template <typename Distance, class DatasetAdaptor, int32_t DIM = -1, typename IndexType = uint32_t>
 class KDTreeSingleIndexDynamicAdaptor
