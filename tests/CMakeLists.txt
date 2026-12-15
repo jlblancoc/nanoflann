@@ -28,6 +28,7 @@ add_executable(nanoflann_unit_tests
   test_kdtree_dynamic.cpp
   test_kdtree_eigen.cpp
   test_kdtree_incremental.cpp
+  test_kdtree_linf.cpp
   test_kdtree_manifold.cpp
   test_kdtree_incremental_manifold.cpp
   test_kdtree_nodes.cpp
