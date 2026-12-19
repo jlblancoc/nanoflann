@@ -454,6 +454,21 @@ TEST(kdtree, first_match_rounded_subtree_bound)
         EXPECT_EQ(id, 0u);
     }
 }
+
+TEST(kdtree, first_match_grouped_l2_sum)
+{
+    // L2 sums four coordinates at a time, while the initial bound adds
+    // them one by one. The two results differ by more than a few ulps.
+    using points_t = std::vector<std::vector<float>>;
+    const points_t                                    points(2, std::vector<float>(32, 0.0f));
+    KDTreeVectorOfVectorsAdaptor<points_t, float, 32> tree(32, points, 1);
+    std::vector<float>                                query(32, 0.00027f);
+    query[0]    = 1.0f;
+    size_t id   = 2;
+    float  dist = 0;
+    ASSERT_EQ(tree.index->knnSearch(query.data(), 1, &id, &dist), 1u);
+    EXPECT_EQ(id, 0u);
+}
 #endif
 
 TEST(kdtree, heavy_ties_vs_bruteforce)
