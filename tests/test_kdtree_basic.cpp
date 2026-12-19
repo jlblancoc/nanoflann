@@ -406,6 +406,34 @@ TEST(kdtree, unsigned_radius_search)
     EXPECT_TRUE(found == expected);
 }
 
+TEST(kdtree, rounded_subtree_bound_keeps_closer_point)
+{
+    // Both points are at the same exact distance from the query, but their
+    // float distances differ by a few ulps, and the bound of the subtree that
+    // holds the closer one rounds above the farther one.
+    PointCloud<float> cloud;
+    cloud.pts      = {{0.3f, 0.1f, 0.2f}, {0.3f, 0.2f, 0.1f}};
+    using metric_t = L2_Simple_Adaptor<float, PointCloud<float>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<float>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const float    query[3] = {0.25f, 0.35f, 0.35f};
+    const metric_t metric(cloud);
+    const float    d0 = metric.evalMetric(query, 0, 3);
+    const float    d1 = metric.evalMetric(query, 1, 3);
+
+    uint32_t id   = 2;
+    float    dist = 0;
+    ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+    EXPECT_EQ(dist, std::min(d0, d1));
+
+    // The radius is exclusive: only the closer point, if any, is inside it.
+    const float                              radius = std::max(d0, d1);
+    std::vector<ResultItem<uint32_t, float>> matches;
+    EXPECT_EQ(index.radiusSearch(query, radius, matches), d0 == d1 ? 0u : 1u);
+    EXPECT_EQ(index.rknnSearch(query, 1, &id, &dist, radius), d0 == d1 ? 0u : 1u);
+}
+
 #ifdef NANOFLANN_FIRST_MATCH
 TEST(kdtree, first_match_at_capacity)
 {
