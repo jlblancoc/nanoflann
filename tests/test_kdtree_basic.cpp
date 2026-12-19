@@ -428,6 +428,32 @@ TEST(kdtree, first_match_at_capacity)
     ASSERT_EQ(index.rknnSearch(query, 1, &id, &dist, 2.0), 1u);
     EXPECT_EQ(id, 0u);
 }
+
+TEST(kdtree, first_match_rounded_subtree_bound)
+{
+    // Updating the bound at the split can round it above the distance
+    // already found, even though the other point is identical.
+    PointCloud<float> cloud;
+    cloud.pts      = {{0, 0.5f, 0}, {0, 0.5f, 0}};
+    using metric_t = L2_Simple_Adaptor<float, PointCloud<float>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<float>, 2> index(
+        2, cloud, KDTreeSingleIndexAdaptorParams(1));
+    KDTreeSingleIndexIncrementalAdaptor<metric_t, PointCloud<float>, 2> incremental(2, cloud);
+    incremental.addPoints(0, 1);
+
+    // In the second case, adding the full axis contribution again before
+    // subtracting the old one would overflow despite a finite distance.
+    for (float x : {0.2f, 1.6e19f})
+    {
+        const float query[2] = {x, -0.9f};
+        uint32_t    id       = 2;
+        float       dist     = 0;
+        ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+        EXPECT_EQ(id, 0u);
+        ASSERT_EQ(incremental.knnSearch(query, 1, &id, &dist), 1u);
+        EXPECT_EQ(id, 0u);
+    }
+}
 #endif
 
 TEST(kdtree, heavy_ties_vs_bruteforce)

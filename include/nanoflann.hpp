@@ -358,6 +358,12 @@ inline DistanceType accum_replace(
     const DistanceType total, const DistanceType old_contribution,
     const DistanceType new_contribution, std::false_type)
 {
+#ifdef NANOFLANN_FIRST_MATCH
+    // Add only the increase. Adding the entire new term first can overflow
+    // even when the bound is finite and the contribution is unchanged.
+    if (std::is_floating_point<DistanceType>::value)
+        return total + (new_contribution - old_contribution);
+#endif
     return total + new_contribution - old_contribution;
 }
 template <typename DistanceType>
@@ -534,27 +540,48 @@ class RKNNResultSet
 
 namespace detail
 {
-template <typename D, typename RESULTSET>
-inline bool acceptsCandidate(D dist, RESULTSET& result)
+template <typename RESULTSET>
+inline bool acceptsTies(const RESULTSET&)
 {
-    return dist < result.worstDist();
+    return false;
 }
 
 #ifdef NANOFLANN_FIRST_MATCH
 // A full kNN buffer can still replace its last point with a lower-index tie.
 // Before it fills, the RKNN limit is the exclusive search radius.
-template <typename D, typename... Args>
-inline bool acceptsCandidate(D dist, KNNResultSet<Args...>& result)
+template <typename... Args>
+inline bool acceptsTies(const KNNResultSet<Args...>& result)
 {
-    return result.full() ? dist <= result.worstDist() : dist < result.worstDist();
+    return result.full();
 }
 
-template <typename D, typename... Args>
-inline bool acceptsCandidate(D dist, RKNNResultSet<Args...>& result)
+template <typename... Args>
+inline bool acceptsTies(const RKNNResultSet<Args...>& result)
 {
-    return result.full() ? dist <= result.worstDist() : dist < result.worstDist();
+    return result.full();
 }
 #endif
+
+template <typename D, typename RESULTSET>
+inline bool acceptsCandidate(D dist, RESULTSET& result)
+{
+    return acceptsTies(result) ? dist <= result.worstDist() : dist < result.worstDist();
+}
+
+template <typename D, typename RESULTSET>
+inline bool visitOtherChild(D bound, D epsError, RESULTSET& result)
+{
+    const auto worst = result.worstDist();
+#ifdef NANOFLANN_FIRST_MATCH
+    // Updating a floating-point lower bound by adding and subtracting axis
+    // contributions can round it just above a tie. Allow a few rounding
+    // steps in the traversal only. Point distances are still compared exactly.
+    if (std::is_floating_point<D>::value && epsError == D(1) && acceptsTies(result))
+        return bound <= worst ||
+               bound - worst <= worst * (D(4) * std::numeric_limits<D>::epsilon());
+#endif
+    return bound * epsError <= worst;
+}
 }  // namespace detail
 
 /**
@@ -2042,7 +2069,7 @@ class KDTreeBaseClass
         mindist =
             detail::accum_replace(mindist, dst, cut_dist, typename is_max_metric<Distance>::type());
         dists[idx] = cut_dist;
-        if (mindist * epsError <= result_set.worstDist())
+        if (detail::visitOtherChild(mindist, epsError, result_set))
         {
             if (!searchLevel(result_set, vec, otherChild, mindist, dists, epsError)) return false;
         }
@@ -2181,7 +2208,7 @@ class KDTreeBaseClass
         {
             gateMindist += obj.distance_.quaternionBlockTightening(vec, region, dists, veclen(obj));
         }
-        if (gateMindist * epsError <= result_set.worstDist())
+        if (detail::visitOtherChild(gateMindist, epsError, result_set))
         {
             if (!searchLevelManifold(result_set, vec, otherChild, mindist, dists, region, epsError))
                 return false;
@@ -5043,7 +5070,7 @@ class KDTreeSingleIndexIncrementalAdaptor
         const DistanceType newmin =
             detail::accum_replace(mindist, dst, cut, typename is_max_metric<Distance>::type());
         dists[axis] = cut;
-        if (newmin * epsError <= rs.worstDist())
+        if (detail::visitOtherChild(newmin, epsError, rs))
             searchLevelInc(rs, vec, farChild, newmin, dists, epsError, dim);
         dists[axis] = dst;
     }
@@ -5124,7 +5151,7 @@ class KDTreeSingleIndexIncrementalAdaptor
             {
                 gateMin += distance_.quaternionBlockTightening(vec, farChild->box, dists, dim);
             }
-            if (gateMin * epsError <= rs.worstDist())
+            if (detail::visitOtherChild(gateMin, epsError, rs))
                 searchLevelIncManifold(rs, vec, farChild, newmin, dists, epsError, dim);
             dists[axis] = dst;
         }
