@@ -1114,4 +1114,89 @@ TEST(kdtree_incremental, async_mt_replay_remove_box_and_callback)
         EXPECT_NEAR(rd, bd, 1e-9);
     }
 }
+
+// A batch larger than half the live map makes the MT index's active tree
+// bulk-build, which drops its tombstones even without inline rebuilds: their
+// slots must still be reported, exactly once, whether or not a background
+// rebuild is in flight at that moment.
+TEST(kdtree_incremental, async_mt_reports_slots_dropped_by_bulk_add)
+{
+    using mt_tree_t = nanoflann::KDTreeSingleIndexIncrementalAdaptorMT<
+        nanoflann::L2_Simple_Adaptor<double, inc_cloud_t>, inc_cloud_t, 3, uint32_t>;
+
+    inc_cloud_t cloud;
+    cloud.pts.reserve(20000);  // stable storage for the background reads
+    mt_tree_t index(3, cloud, nanoflann::KDTreeIncrementalIndexParams(), 1.3, 100);
+    index.setCollectRemovedPoints(true);
+
+    std::mt19937                           g(9);
+    std::uniform_real_distribution<double> U(0.0, 10.0);
+    std::set<uint32_t>                     live;
+    std::set<uint32_t>                     removed;
+    std::vector<uint32_t>                  reported;
+
+    double cx = 0.0;
+    for (int round = 0; round < 8; ++round)
+    {
+        const uint32_t start = static_cast<uint32_t>(cloud.pts.size());
+        for (int i = 0; i < 2000; ++i)
+        {
+            cloud.pts.push_back({cx + U(g), U(g), U(g)});
+        }
+        const uint32_t end = static_cast<uint32_t>(cloud.pts.size()) - 1;
+        index.addPoints(start, end);
+        for (uint32_t i = start; i <= end; ++i)
+        {
+            live.insert(i);
+        }
+
+        // Keep a thin slab only, so the next batch is far larger than the map.
+        cx += 8.0;
+        mt_tree_t::BoundingBox keep;
+        keep[0] = {cx, cx + 10.0};
+        keep[1] = {-1e9, 1e9};
+        keep[2] = {-1e9, 1e9};
+        index.removeOutsideBox(keep);
+        for (auto it = live.begin(); it != live.end();)
+        {
+            if (cloud.pts[*it].x < cx)
+            {
+                removed.insert(*it);
+                it = live.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        for (uint32_t s : index.acquireRemovedPoints())
+        {
+            reported.push_back(s);
+        }
+        ASSERT_EQ(index.size(), live.size());
+    }
+    index.sync();
+    for (uint32_t s : index.acquireRemovedPoints())
+    {
+        reported.push_back(s);
+    }
+
+    // Reported once each, only removed points, and every removed point that no
+    // node references anymore was reported.
+    const std::set<uint32_t> reportedSet(reported.begin(), reported.end());
+    EXPECT_EQ(reportedSet.size(), reported.size());
+    for (uint32_t s : reportedSet)
+    {
+        EXPECT_TRUE(removed.count(s) == 1);
+    }
+    size_t unreported = 0;
+    for (uint32_t s : removed)
+    {
+        if (!reportedSet.count(s) && !index.activeIndex().referencesIndex(s))
+        {
+            ++unreported;
+        }
+    }
+    EXPECT_EQ(unreported, 0u);
+}
 #endif  // NANOFLANN_NO_THREADS
