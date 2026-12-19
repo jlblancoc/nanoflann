@@ -375,11 +375,113 @@ TEST(kdtree_incremental, buildFromIndices_boundingBox_reserve)
     std::set<uint32_t> kept(subset.begin(), subset.end());
     for (uint32_t i = 0; i < N; ++i)
     {
+        EXPECT_EQ(index.referencesIndex(i), kept.count(i) != 0);
         const double q[3] = {cloud.pts[i].x, cloud.pts[i].y, cloud.pts[i].z};
         uint32_t     ri;
         double       rd;
         ASSERT_EQ(index.knnSearch(q, 1, &ri, &rd), 1u);
         EXPECT_TRUE(kept.count(ri) == 1);
+    }
+
+    // Removing the omitted indices must not affect the kept points.
+    for (uint32_t i = 1; i < N; i += 2)
+    {
+        index.removePoint(i);
+    }
+    EXPECT_EQ(index.size(), subset.size());
+    for (uint32_t i : subset)
+    {
+        const double q[3] = {cloud.pts[i].x, cloud.pts[i].y, cloud.pts[i].z};
+        uint32_t     ri;
+        double       rd;
+        ASSERT_EQ(index.knnSearch(q, 1, &ri, &rd), 1u);
+        EXPECT_EQ(rd, 0.0);
+    }
+}
+
+// buildFromIndices() on a populated index must report the slots of the removed
+// points it drops, but not of those that the new selection includes again.
+TEST(kdtree_incremental, buildFromIndices_reports_only_dropped_removed_points)
+{
+    inc_cloud_t cloud;
+    inc_tree_t  index(3, cloud);
+    index.setInlineRebuild(false);  // keep the tombstones in the tree
+    index.setCollectRemovedPoints(true);
+    for (int i = 0; i < 100; ++i)
+    {
+        cloud.pts.push_back({static_cast<double>(i), 0.0, 0.0});
+    }
+    index.addPoints(0, 99);
+    index.removePoint(10);  // selected again below
+    index.removePoint(20);  // not selected again
+
+    std::vector<uint32_t> idxs;
+    for (uint32_t i = 0; i < 50; ++i)
+    {
+        if (i != 20)
+        {
+            idxs.push_back(i);
+        }
+    }
+    index.buildFromIndices(idxs);
+    EXPECT_EQ(index.acquireRemovedPoints(), std::vector<uint32_t>{20});
+    EXPECT_TRUE(index.referencesIndex(10));
+    EXPECT_EQ(index.size(), idxs.size());
+
+    // Same for a report still pending from an earlier rebuild.
+    inc_tree_t other(3, cloud);
+    other.setCollectRemovedPoints(true);
+    other.addPoints(0, 99);
+    inc_tree_t::BoundingBox box;
+    box[0] = {-1.0, 60.5};
+    box[1] = {-1.0, 1.0};
+    box[2] = {-1.0, 1.0};
+    other.removeBox(box);  // most of the tree: rebuilt now, 0..60 reported
+    ASSERT_EQ(other.pendingRemovedCount(), 61u);
+    ASSERT_FALSE(other.referencesIndex(5));
+    other.buildFromIndices({5, 70, 80});
+    const std::vector<uint32_t> reported = other.acquireRemovedPoints();
+    EXPECT_EQ(std::count(reported.begin(), reported.end(), 5u), 0);
+    EXPECT_EQ(reported.size(), 60u);
+    EXPECT_TRUE(other.referencesIndex(5));
+}
+
+// Adding an index again before its removed node is reclaimed is not supported,
+// but must neither report its slot as free while live nor lose its mapping.
+TEST(kdtree_incremental, readd_before_reclaim_keeps_slot_in_use)
+{
+    for (const bool moved : {false, true})
+    {
+        inc_cloud_t cloud;
+        inc_tree_t  index(3, cloud);
+        index.setCollectRemovedPoints(true);
+        for (int i = 0; i < 1000; ++i)
+        {
+            cloud.pts.push_back({0.1 * i, 0.0, 0.0});
+        }
+        index.addPoints(0, 999);
+
+        const uint32_t k = 100;  // x = 10
+        index.removePoint(k);
+        if (moved)
+        {
+            cloud.pts[k] = {90.05, 0.0, 0.0};
+        }
+        index.addPoint(k);
+
+        // Reclaim the region next to the old node of k (but not k itself).
+        inc_tree_t::BoundingBox box;
+        box[0] = {10.05, 15.0};
+        box[1] = {-1.0, 1.0};
+        box[2] = {-1.0, 1.0};
+        index.removeBox(box);
+
+        const std::vector<uint32_t> reported = index.acquireRemovedPoints();
+        EXPECT_EQ(std::count(reported.begin(), reported.end(), k), 0) << "moved=" << moved;
+        EXPECT_TRUE(index.referencesIndex(k)) << "moved=" << moved;
+        const size_t before = index.size();
+        index.removePoint(k);
+        EXPECT_EQ(index.size(), before - 1) << "moved=" << moved;
     }
 }
 
@@ -1011,5 +1113,90 @@ TEST(kdtree_incremental, async_mt_replay_remove_box_and_callback)
         const double bd = bruteforce_nn(cloud, live, q, bi);
         EXPECT_NEAR(rd, bd, 1e-9);
     }
+}
+
+// A batch larger than half the live map makes the MT index's active tree
+// bulk-build, which drops its tombstones even without inline rebuilds: their
+// slots must still be reported, exactly once, whether or not a background
+// rebuild is in flight at that moment.
+TEST(kdtree_incremental, async_mt_reports_slots_dropped_by_bulk_add)
+{
+    using mt_tree_t = nanoflann::KDTreeSingleIndexIncrementalAdaptorMT<
+        nanoflann::L2_Simple_Adaptor<double, inc_cloud_t>, inc_cloud_t, 3, uint32_t>;
+
+    inc_cloud_t cloud;
+    cloud.pts.reserve(20000);  // stable storage for the background reads
+    mt_tree_t index(3, cloud, nanoflann::KDTreeIncrementalIndexParams(), 1.3, 100);
+    index.setCollectRemovedPoints(true);
+
+    std::mt19937                           g(9);
+    std::uniform_real_distribution<double> U(0.0, 10.0);
+    std::set<uint32_t>                     live;
+    std::set<uint32_t>                     removed;
+    std::vector<uint32_t>                  reported;
+
+    double cx = 0.0;
+    for (int round = 0; round < 8; ++round)
+    {
+        const uint32_t start = static_cast<uint32_t>(cloud.pts.size());
+        for (int i = 0; i < 2000; ++i)
+        {
+            cloud.pts.push_back({cx + U(g), U(g), U(g)});
+        }
+        const uint32_t end = static_cast<uint32_t>(cloud.pts.size()) - 1;
+        index.addPoints(start, end);
+        for (uint32_t i = start; i <= end; ++i)
+        {
+            live.insert(i);
+        }
+
+        // Keep a thin slab only, so the next batch is far larger than the map.
+        cx += 8.0;
+        mt_tree_t::BoundingBox keep;
+        keep[0] = {cx, cx + 10.0};
+        keep[1] = {-1e9, 1e9};
+        keep[2] = {-1e9, 1e9};
+        index.removeOutsideBox(keep);
+        for (auto it = live.begin(); it != live.end();)
+        {
+            if (cloud.pts[*it].x < cx)
+            {
+                removed.insert(*it);
+                it = live.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        for (uint32_t s : index.acquireRemovedPoints())
+        {
+            reported.push_back(s);
+        }
+        ASSERT_EQ(index.size(), live.size());
+    }
+    index.sync();
+    for (uint32_t s : index.acquireRemovedPoints())
+    {
+        reported.push_back(s);
+    }
+
+    // Reported once each, only removed points, and every removed point that no
+    // node references anymore was reported.
+    const std::set<uint32_t> reportedSet(reported.begin(), reported.end());
+    EXPECT_EQ(reportedSet.size(), reported.size());
+    for (uint32_t s : reportedSet)
+    {
+        EXPECT_TRUE(removed.count(s) == 1);
+    }
+    size_t unreported = 0;
+    for (uint32_t s : removed)
+    {
+        if (!reportedSet.count(s) && !index.activeIndex().referencesIndex(s))
+        {
+            ++unreported;
+        }
+    }
+    EXPECT_EQ(unreported, 0u);
 }
 #endif  // NANOFLANN_NO_THREADS
