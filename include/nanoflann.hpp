@@ -4702,6 +4702,10 @@ class KDTreeSingleIndexIncrementalAdaptor
     void maybeRebuildForDeletion()
     {
         if (!iroot_ || !inlineRebuild_) return;
+        // Only the highest scapegoat found is rebuilt: any other one waits for
+        // a later call or for a rebuild higher up. Rebuilding all of them now
+        // would reclaim memory sooner, but costs more update and query time
+        // under sliding-window churn.
         if (INode* sg = findDeletionScapegoat(iroot_)) rebuildAt(sg);
     }
 
