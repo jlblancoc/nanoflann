@@ -64,20 +64,14 @@ See the release [CHANGELOG](CHANGELOG.rst) for a list of project changes.
   ```bash 
   $ sudo apt install libnanoflann-dev
   ```
-* macOS users can install `nanoflann` with [Homebrew](https://brew.sh) with:
+* macOS and Linux users can install `nanoflann` with [Homebrew](https://brew.sh):
   ```shell
-  $ brew install brewsci/science/nanoflann
-  ```
-  or
-  ```shell
-  $ brew tap brewsci/science
   $ brew install nanoflann
   ```
   MacPorts users can use:
   ```shell
   $ sudo port install nanoflann
   ```
-* Linux users can also install it with [Linuxbrew](https://docs.brew.sh/Homebrew-on-Linux) with: `brew install homebrew/science/nanoflann`
 * [conda-forge](https://anaconda.org/conda-forge/nanoflann) users (Linux, macOS, Windows): `conda install -c conda-forge nanoflann`
 * List of [**stable releases**](https://github.com/jlblancoc/nanoflann/releases). Check out the [CHANGELOG](https://github.com/jlblancoc/nanoflann/blob/master/CHANGELOG.rst)
 
@@ -193,7 +187,6 @@ Refer to the examples below or to the C++ API of [nanoflann::KDTreeSingleIndexAd
       `examples/manifold_se3_incremental_example.cpp`. Opt out with
       `NANOFLANN_NO_MANIFOLDS`.
   * Saves and load the built indices to disk.
-  * GUI based support for benchmarking multiple kd-tree libraries namely nanoflann, flann, fastann and libkdtree.
 
 ### 1.6. What can't *nanoflann* do?
 
@@ -331,7 +324,7 @@ Although most of the gain comes from the queries (due to the large number of the
 
 ![perf4_time_saved](https://raw.githubusercontent.com/jlblancoc/nanoflann/master/doc/perf4_time_saved.small.png)
 
-These performance tests are only representative of our testing. If you want to repeat them, read the instructions in [perf-tests](https://github.com/jlblancoc/nanoflann/tree/master/perf-tests)
+These performance tests are only representative of our testing. If you want to repeat them, see the [nanoflann-benchmark](https://github.com/MRPT/nanoflann-benchmark) repository.
 
 
 ----
