@@ -2,8 +2,8 @@
 Changelog for package nanoflann
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.1.1 (2026-12-19)
+------------------
 * Merge pull request `#333 <https://github.com/jlblancoc/nanoflann/issues/333>`_ from Boulea7/refresh-subset-membership
   Clear omitted point mappings when rebuilding from a subset
 * Incremental MT index: report the slots dropped by a bulk addPoints()
