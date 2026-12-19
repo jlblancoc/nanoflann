@@ -3864,6 +3864,56 @@ class KDTreeSingleIndexDynamicAdaptor
         }
         return result.full();
     }
+
+    /** Find the \a num_closest nearest neighbors to \a query_point, as in
+     *  KDTreeSingleIndexAdaptor::knnSearch().
+     *  \return The number of valid entries written to the output arrays. */
+    NANOFLANN_NODISCARD Size knnSearch(
+        const ElementType* query_point, const Size num_closest, IndexType* out_indices,
+        DistanceType* out_distances, const SearchParameters& searchParams = {}) const
+    {
+        nanoflann::KNNResultSet<DistanceType, IndexType> resultSet(num_closest);
+        resultSet.init(out_indices, out_distances);
+        findNeighbors(resultSet, query_point, searchParams);
+        return resultSet.size();
+    }
+
+    /** Find the \a num_closest nearest neighbors to \a query_point that are also
+     *  within \a radius, as in KDTreeSingleIndexAdaptor::rknnSearch().
+     *  \return The number of valid entries written to the output arrays. */
+    NANOFLANN_NODISCARD Size rknnSearch(
+        const ElementType* query_point, const Size num_closest, IndexType* out_indices,
+        DistanceType* out_distances, const DistanceType& radius) const
+    {
+        nanoflann::RKNNResultSet<DistanceType, IndexType> resultSet(num_closest, radius);
+        resultSet.init(out_indices, out_distances);
+        findNeighbors(resultSet, query_point);
+        return resultSet.size();
+    }
+
+    /** Find all the points within \a radius of \a query_point, as in
+     *  KDTreeSingleIndexAdaptor::radiusSearch(). Previous contents of
+     *  \a IndicesDists are cleared.
+     *  \return The number of points found. */
+    NANOFLANN_NODISCARD Size radiusSearch(
+        const ElementType* query_point, const DistanceType& radius,
+        std::vector<ResultItem<IndexType, DistanceType>>& IndicesDists,
+        const SearchParameters&                           searchParams = {}) const
+    {
+        RadiusResultSet<DistanceType, IndexType> resultSet(radius, IndicesDists);
+        return radiusSearchCustomCallback(query_point, resultSet, searchParams);
+    }
+
+    /** Just like radiusSearch() but with a custom callback class for each point
+     *  found within the radius. See RadiusResultSet for a starting point. */
+    template <class SEARCH_CALLBACK>
+    NANOFLANN_NODISCARD Size radiusSearchCustomCallback(
+        const ElementType* query_point, SEARCH_CALLBACK& resultSet,
+        const SearchParameters& searchParams = {}) const
+    {
+        findNeighbors(resultSet, query_point, searchParams);
+        return resultSet.size();
+    }
 };
 
 /** Parameters for KDTreeSingleIndexIncrementalAdaptor.
