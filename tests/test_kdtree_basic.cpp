@@ -406,6 +406,230 @@ TEST(kdtree, unsigned_radius_search)
     EXPECT_TRUE(found == expected);
 }
 
+TEST(kdtree, rounded_subtree_bound_keeps_closer_point)
+{
+    // Both points are at the same exact distance from the query, but their
+    // float distances differ by a few ulps, and the bound of the subtree that
+    // holds the closer one rounds above the farther one.
+    PointCloud<float> cloud;
+    cloud.pts      = {{0.3f, 0.1f, 0.2f}, {0.3f, 0.2f, 0.1f}};
+    using metric_t = L2_Simple_Adaptor<float, PointCloud<float>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<float>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const float    query[3] = {0.25f, 0.35f, 0.35f};
+    const metric_t metric(cloud);
+    const float    d0 = metric.evalMetric(query, 0, 3);
+    const float    d1 = metric.evalMetric(query, 1, 3);
+
+    uint32_t id   = 2;
+    float    dist = 0;
+    ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+    EXPECT_EQ(dist, std::min(d0, d1));
+
+    // The radius is exclusive: only the closer point, if any, is inside it.
+    const float                              radius = std::max(d0, d1);
+    std::vector<ResultItem<uint32_t, float>> matches;
+    EXPECT_EQ(index.radiusSearch(query, radius, matches), d0 == d1 ? 0u : 1u);
+    EXPECT_EQ(index.rknnSearch(query, 1, &id, &dist, radius), d0 == d1 ? 0u : 1u);
+}
+
+namespace
+{
+template <typename T>
+size_t radius_search_after_repeated_updates()
+{
+    // On the path to the last point the x bound is updated a dozen times, and
+    // each increase is an integer minus 15/32 ulps, so every addition rounds up.
+    PointCloud<T> cloud;
+    const T       e = std::numeric_limits<T>::epsilon();
+    for (int i = 0; i < 13; i++)
+    {
+        cloud.pts.push_back({(4096 - (1 << (12 - i)) - T(i) * 15 / 32) * e, T(1), T(0)});
+    }
+    using metric_t = L1_Adaptor<T, PointCloud<T>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<T>, 2> index(
+        2, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const T                              query[2] = {0, 0};
+    std::vector<ResultItem<uint32_t, T>> matches;
+    return index.radiusSearch(query, 1 + 4090 * e, matches);
+}
+}  // namespace
+
+TEST(kdtree, rounding_across_repeated_bound_updates)
+{
+    // All the points are strictly inside the radius.
+    EXPECT_EQ(radius_search_after_repeated_updates<float>(), 13u);
+    EXPECT_EQ(radius_search_after_repeated_updates<double>(), 13u);
+}
+
+namespace
+{
+// Stops the search at the second point it receives.
+class StopAtSecondPointResultSet
+{
+   public:
+    using DistanceType = double;
+    using IndexType    = uint32_t;
+
+    size_t       size() const { return found.size(); }
+    bool         full() const { return true; }
+    DistanceType worstDist() const { return std::numeric_limits<DistanceType>::max(); }
+    void         sort() {}
+    bool         addPoint(DistanceType, IndexType index)
+    {
+        found.push_back(index);
+        return found.size() < 2;
+    }
+
+    std::vector<IndexType> found;
+};
+}  // namespace
+
+TEST(kdtree, result_set_stops_search)
+{
+    // With one point per leaf, the second point is reached through a far child.
+    PointCloud<double> cloud;
+    for (int i = 0; i < 10; i++)
+    {
+        cloud.pts.push_back({double(i), 0, 0});
+    }
+    using metric_t = L2_Simple_Adaptor<double, PointCloud<double>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<double>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const double               query[3] = {4.6, 0, 0};
+    StopAtSecondPointResultSet result;
+    index.findNeighbors(result, query);
+    EXPECT_EQ(result.found.size(), 2u);
+}
+
+#ifdef NANOFLANN_FIRST_MATCH
+TEST(kdtree, first_match_at_capacity)
+{
+    // At the midpoint the right leaf (index 1) is visited first.
+    PointCloud<double> cloud;
+    cloud.pts.push_back({-1, 0, 0});
+    cloud.pts.push_back({1, 0, 0});
+    using metric_t = L2_Simple_Adaptor<double, PointCloud<double>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<double>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const double query[3] = {0, 0, 0};
+    uint32_t     id       = 2;
+    double       dist     = 0;
+    ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+    EXPECT_EQ(id, 0u);
+    EXPECT_EQ(dist, 1.0);
+
+    EXPECT_EQ(index.rknnSearch(query, 1, &id, &dist, 1.0), 0u);
+    ASSERT_EQ(index.rknnSearch(query, 1, &id, &dist, 2.0), 1u);
+    EXPECT_EQ(id, 0u);
+}
+
+TEST(kdtree, first_match_rounded_subtree_bound)
+{
+    // Updating the bound at the split can round it above the distance
+    // already found, even though the other point is identical.
+    PointCloud<float> cloud;
+    cloud.pts      = {{0, 0.5f, 0}, {0, 0.5f, 0}};
+    using metric_t = L2_Simple_Adaptor<float, PointCloud<float>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<float>, 2> index(
+        2, cloud, KDTreeSingleIndexAdaptorParams(1));
+    KDTreeSingleIndexIncrementalAdaptor<metric_t, PointCloud<float>, 2> incremental(2, cloud);
+    incremental.addPoints(0, 1);
+
+    // In the second case, adding the full axis contribution again before
+    // subtracting the old one would overflow despite a finite distance.
+    for (float x : {0.2f, 1.6e19f})
+    {
+        const float query[2] = {x, -0.9f};
+        uint32_t    id       = 2;
+        float       dist     = 0;
+        ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+        EXPECT_EQ(id, 0u);
+        ASSERT_EQ(incremental.knnSearch(query, 1, &id, &dist), 1u);
+        EXPECT_EQ(id, 0u);
+    }
+}
+
+TEST(kdtree, first_match_grouped_l2_sum)
+{
+    // L2 sums four coordinates at a time, while the initial bound adds
+    // them one by one. The two results differ by more than a few ulps.
+    using points_t = std::vector<std::vector<float>>;
+    const points_t                                    points(2, std::vector<float>(32, 0.0f));
+    KDTreeVectorOfVectorsAdaptor<points_t, float, 32> tree(32, points, 1);
+    std::vector<float>                                query(32, 0.00027f);
+    query[0]    = 1.0f;
+    size_t id   = 2;
+    float  dist = 0;
+    ASSERT_EQ(tree.index->knnSearch(query.data(), 1, &id, &dist), 1u);
+    EXPECT_EQ(id, 0u);
+}
+
+TEST(kdtree, first_match_repeated_bound_updates)
+{
+    // Inserting without rebalancing makes a chain of nodes along which the bound
+    // is updated dozens of times on the same axis, each update rounding upward.
+    // Indices 0 and 6 are at the same distance; 6 is found first.
+    using cloud_t    = PointCloud<float>;
+    const float    e = std::numeric_limits<float>::epsilon();
+    const uint32_t n = 87;
+    cloud_t        cloud;
+    cloud.pts.resize(n);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        cloud.pts[n - 1 - i] = {std::sqrt(float(i / 2) * 0.6f * e), 1.0f, 0.0f};
+    }
+    cloud.pts[n - 1 - 80].y = std::nextafter(1.0f, 2.0f);
+
+    using metric_t = L2_Simple_Adaptor<float, cloud_t>;
+    KDTreeSingleIndexIncrementalAdaptor<metric_t, cloud_t, 2> index(2, cloud);
+    index.setInlineRebuild(false);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        index.addPoint(n - 1 - i);
+    }
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if (i != 0 && i != 6)
+        {
+            index.removePoint(i);
+        }
+    }
+
+    const float query[2] = {0, 0};
+    uint32_t    id       = 99;
+    float       dist     = 0;
+    ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+    EXPECT_EQ(id, 0u);
+}
+
+TEST(kdtree, first_match_sorted_radius_search)
+{
+    // Sorted radius results list equal distances by increasing index.
+    PointCloud<double> cloud;
+    for (int i = 0; i < 200; i++)
+    {
+        cloud.pts.push_back({double(i % 2), 0, 0});
+    }
+    using metric_t = L2_Simple_Adaptor<double, PointCloud<double>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<double>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(4));
+
+    const double                              query[3] = {0.5, 0, 0};
+    std::vector<ResultItem<uint32_t, double>> matches;
+    ASSERT_EQ(index.radiusSearch(query, 1.0, matches), cloud.pts.size());
+    for (size_t i = 1; i < matches.size(); i++)
+    {
+        EXPECT_EQ(matches[i].second, matches[i - 1].second);
+        EXPECT_LT(matches[i - 1].first, matches[i].first);
+    }
+}
+#endif
+
 TEST(kdtree, heavy_ties_vs_bruteforce)
 {
     // Coordinates drawn from a handful of integers, so many points lie exactly

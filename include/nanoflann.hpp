@@ -272,6 +272,12 @@ struct IndexDist_Sorter
     template <typename PairType>
     bool operator()(const PairType& p1, const PairType& p2) const
     {
+#ifdef NANOFLANN_FIRST_MATCH
+        if (p1.second == p2.second)
+        {
+            return p1.first < p2.first;
+        }
+#endif
         return p1.second < p2.second;
     }
 };
@@ -358,7 +364,9 @@ inline DistanceType accum_replace(
     const DistanceType total, const DistanceType old_contribution,
     const DistanceType new_contribution, std::false_type)
 {
-    return total + new_contribution - old_contribution;
+    // Add only the increase: adding the whole new term first rounds against a
+    // larger intermediate value, and can overflow even when the bound is finite.
+    return total + (new_contribution - old_contribution);
 }
 template <typename DistanceType>
 inline DistanceType accum_replace(
@@ -531,6 +539,83 @@ class RKNNResultSet
         // already sorted
     }
 };
+
+namespace detail
+{
+template <typename RESULTSET>
+inline bool usesFirstMatch(const RESULTSET&)
+{
+    return false;
+}
+
+#ifdef NANOFLANN_FIRST_MATCH
+template <typename... Args>
+inline bool usesFirstMatch(const KNNResultSet<Args...>&)
+{
+    return true;
+}
+
+template <typename... Args>
+inline bool usesFirstMatch(const RKNNResultSet<Args...>&)
+{
+    return true;
+}
+#endif
+
+template <typename D, typename RESULTSET>
+inline bool acceptsCandidate(D dist, RESULTSET& result)
+{
+    // A full kNN buffer can still replace its last point with a lower-index tie.
+    // Before it fills, the RKNN limit is the exclusive search radius.
+    return (usesFirstMatch(result) && result.full()) ? dist <= result.worstDist()
+                                                     : dist < result.worstDist();
+}
+
+/** Factor that multiplies a subtree bound before it is compared with
+ *  worstDist(): 1 + eps, lowered by a few ulps per coordinate for
+ *  floating-point types. The bound and the point metric sum the same terms in
+ *  a different order, so rounding can leave the bound of a subtree above the
+ *  distance of a point inside it; the slack keeps such a subtree from being
+ *  pruned. The searches lower it further at every bound update (see
+ *  pruneFactorAfterUpdate()). Point distances are still compared exactly. */
+template <typename DistanceType>
+inline DistanceType pruneFactor(const float eps, const size_t, std::false_type)
+{
+    return 1 + static_cast<DistanceType>(eps);
+}
+template <typename DistanceType>
+inline DistanceType pruneFactor(const float eps, const size_t dim, std::true_type)
+{
+    const DistanceType slack =
+        static_cast<DistanceType>(dim + 2) * std::numeric_limits<DistanceType>::epsilon();
+    return (1 + static_cast<DistanceType>(eps)) * (1 - slack);
+}
+template <typename DistanceType>
+inline DistanceType pruneFactor(const float eps, const size_t dim)
+{
+    return pruneFactor<DistanceType>(
+        eps, dim, typename std::is_floating_point<DistanceType>::type());
+}
+
+/** The pruneFactor() for a subtree whose bound went through one more
+ *  accum_replace(). Each update rounds by at most one epsilon relative to the
+ *  new bound, so the slack grows by that much at every update along a path. */
+template <typename DistanceType>
+inline DistanceType pruneFactorAfterUpdate(const DistanceType factor, std::false_type)
+{
+    return factor;
+}
+template <typename DistanceType>
+inline DistanceType pruneFactorAfterUpdate(const DistanceType factor, std::true_type)
+{
+    return factor * (1 - std::numeric_limits<DistanceType>::epsilon());
+}
+template <typename DistanceType>
+inline DistanceType pruneFactorAfterUpdate(const DistanceType factor)
+{
+    return pruneFactorAfterUpdate(factor, typename std::is_floating_point<DistanceType>::type());
+}
+}  // namespace detail
 
 /**
  * A result-set class used when performing a radius based search.
@@ -1969,7 +2054,7 @@ class KDTreeBaseClass
                 const IndexType accessor = vAcc_[i];
                 if (!obj.isActive(accessor)) continue;
                 DistanceType dist = obj.distance_.evalMetric(vec, accessor, dim);
-                if (dist < result_set.worstDist())
+                if (detail::acceptsCandidate(dist, result_set))
                 {
                     if (!result_set.addPoint(
                             static_cast<typename RESULTSET::DistanceType>(dist),
@@ -2016,10 +2101,14 @@ class KDTreeBaseClass
         DistanceType dst = dists[idx];
         mindist =
             detail::accum_replace(mindist, dst, cut_dist, typename is_max_metric<Distance>::type());
-        dists[idx] = cut_dist;
-        if (mindist * epsError <= result_set.worstDist())
+        dists[idx]                     = cut_dist;
+        const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+        if (mindist * farEpsError <= result_set.worstDist())
         {
-            if (!searchLevel(result_set, vec, otherChild, mindist, dists, epsError)) return false;
+            if (!searchLevel(result_set, vec, otherChild, mindist, dists, farEpsError))
+            {
+                return false;
+            }
         }
         dists[idx] = dst;
         return true;
@@ -2034,8 +2123,9 @@ class KDTreeBaseClass
     void searchFromRoot(
         RESULTSET& result, const ElementType* vec, const SearchParameters& searchParams) const
     {
-        const Derived&     obj      = static_cast<const Derived&>(*this);
-        const DistanceType epsError = 1 + static_cast<DistanceType>(searchParams.eps);
+        const Derived&     obj = static_cast<const Derived&>(*this);
+        const DistanceType epsError =
+            detail::pruneFactor<DistanceType>(searchParams.eps, veclen(obj));
 
         distance_vector_t dists;
         assign(dists, veclen(obj), static_cast<typename distance_vector_t::value_type>(0));
@@ -2082,7 +2172,7 @@ class KDTreeBaseClass
                 const IndexType accessor = vAcc_[i];
                 if (!obj.isActive(accessor)) continue;
                 DistanceType dist = obj.distance_.evalMetric(vec, accessor, dim);
-                if (dist < result_set.worstDist())
+                if (detail::acceptsCandidate(dist, result_set))
                 {
                     if (!result_set.addPoint(
                             static_cast<typename RESULTSET::DistanceType>(dist),
@@ -2141,7 +2231,7 @@ class KDTreeBaseClass
         const DistanceType cut_dist =
             obj.distance_.pointToIntervalDist(val, farReg.low, farReg.high, idx);
         const DistanceType dst = dists[idx];
-        mindist                = mindist + cut_dist - dst;
+        mindist                = detail::accum_replace(mindist, dst, cut_dist, std::false_type());
         dists[idx]             = cut_dist;
         region[idx]            = farReg;
 
@@ -2156,10 +2246,14 @@ class KDTreeBaseClass
         {
             gateMindist += obj.distance_.quaternionBlockTightening(vec, region, dists, veclen(obj));
         }
-        if (gateMindist * epsError <= result_set.worstDist())
+        const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+        if (gateMindist * farEpsError <= result_set.worstDist())
         {
-            if (!searchLevelManifold(result_set, vec, otherChild, mindist, dists, region, epsError))
+            if (!searchLevelManifold(
+                    result_set, vec, otherChild, mindist, dists, region, farEpsError))
+            {
                 return false;
+            }
         }
         dists[idx]  = dst;
         region[idx] = cur;
@@ -4192,7 +4286,8 @@ class KDTreeSingleIndexIncrementalAdaptor
     {
         assert(vec);
         if (!iroot_ || liveCount_ == 0) return false;
-        const DistanceType epsError = 1 + static_cast<DistanceType>(searchParams.eps);
+        const DistanceType epsError =
+            detail::pruneFactor<DistanceType>(searchParams.eps, this->veclen(*this));
 
         distance_vector_t dists;
         assign(dists, this->veclen(*this), static_cast<typename distance_vector_t::value_type>(0));
@@ -4988,7 +5083,7 @@ class KDTreeSingleIndexIncrementalAdaptor
 #else
             const DistanceType d = distance_.evalMetric(vec, node->ptIdx, dim);
 #endif
-            if (d < rs.worstDist())
+            if (detail::acceptsCandidate(d, rs))
                 rs.addPoint(
                     static_cast<typename RESULTSET::DistanceType>(d),
                     static_cast<typename RESULTSET::IndexType>(node->ptIdx));
@@ -5017,9 +5112,12 @@ class KDTreeSingleIndexIncrementalAdaptor
         const DistanceType dst = dists[axis];
         const DistanceType newmin =
             detail::accum_replace(mindist, dst, cut, typename is_max_metric<Distance>::type());
-        dists[axis] = cut;
-        if (newmin * epsError <= rs.worstDist())
-            searchLevelInc(rs, vec, farChild, newmin, dists, epsError, dim);
+        dists[axis]                    = cut;
+        const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+        if (newmin * farEpsError <= rs.worstDist())
+        {
+            searchLevelInc(rs, vec, farChild, newmin, dists, farEpsError, dim);
+        }
         dists[axis] = dst;
     }
 
@@ -5046,7 +5144,7 @@ class KDTreeSingleIndexIncrementalAdaptor
         if (!node->deleted)
         {
             const DistanceType d = distance_.evalMetric(vec, node->ptIdx, dim);
-            if (d < rs.worstDist())
+            if (detail::acceptsCandidate(d, rs))
                 rs.addPoint(
                     static_cast<typename RESULTSET::DistanceType>(d),
                     static_cast<typename RESULTSET::IndexType>(node->ptIdx));
@@ -5087,9 +5185,10 @@ class KDTreeSingleIndexIncrementalAdaptor
 
         if (farChild)
         {
-            const DistanceType dst    = dists[axis];
-            const DistanceType newmin = mindist + farCut - dst;
-            dists[axis]               = farCut;
+            const DistanceType dst = dists[axis];
+            const DistanceType newmin =
+                detail::accum_replace(mindist, dst, farCut, std::false_type());
+            dists[axis] = farCut;
 
             // SO(3): tighten the gate with the block-level chordal bound against
             // the far child's per-subtree box (same idea as the static tree, but
@@ -5099,8 +5198,11 @@ class KDTreeSingleIndexIncrementalAdaptor
             {
                 gateMin += distance_.quaternionBlockTightening(vec, farChild->box, dists, dim);
             }
-            if (gateMin * epsError <= rs.worstDist())
-                searchLevelIncManifold(rs, vec, farChild, newmin, dists, epsError, dim);
+            const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+            if (gateMin * farEpsError <= rs.worstDist())
+            {
+                searchLevelIncManifold(rs, vec, farChild, newmin, dists, farEpsError, dim);
+            }
             dists[axis] = dst;
         }
     }
