@@ -532,6 +532,31 @@ class RKNNResultSet
     }
 };
 
+namespace detail
+{
+template <typename D, typename RESULTSET>
+inline bool acceptsCandidate(D dist, RESULTSET& result)
+{
+    return dist < result.worstDist();
+}
+
+#ifdef NANOFLANN_FIRST_MATCH
+// A full kNN buffer can still replace its last point with a lower-index tie.
+// Before it fills, the RKNN limit is the exclusive search radius.
+template <typename D, typename... Args>
+inline bool acceptsCandidate(D dist, KNNResultSet<Args...>& result)
+{
+    return result.full() ? dist <= result.worstDist() : dist < result.worstDist();
+}
+
+template <typename D, typename... Args>
+inline bool acceptsCandidate(D dist, RKNNResultSet<Args...>& result)
+{
+    return result.full() ? dist <= result.worstDist() : dist < result.worstDist();
+}
+#endif
+}  // namespace detail
+
 /**
  * A result-set class used when performing a radius based search.
  *
@@ -1969,7 +1994,7 @@ class KDTreeBaseClass
                 const IndexType accessor = vAcc_[i];
                 if (!obj.isActive(accessor)) continue;
                 DistanceType dist = obj.distance_.evalMetric(vec, accessor, dim);
-                if (dist < result_set.worstDist())
+                if (detail::acceptsCandidate(dist, result_set))
                 {
                     if (!result_set.addPoint(
                             static_cast<typename RESULTSET::DistanceType>(dist),
@@ -2082,7 +2107,7 @@ class KDTreeBaseClass
                 const IndexType accessor = vAcc_[i];
                 if (!obj.isActive(accessor)) continue;
                 DistanceType dist = obj.distance_.evalMetric(vec, accessor, dim);
-                if (dist < result_set.worstDist())
+                if (detail::acceptsCandidate(dist, result_set))
                 {
                     if (!result_set.addPoint(
                             static_cast<typename RESULTSET::DistanceType>(dist),
@@ -4988,7 +5013,7 @@ class KDTreeSingleIndexIncrementalAdaptor
 #else
             const DistanceType d = distance_.evalMetric(vec, node->ptIdx, dim);
 #endif
-            if (d < rs.worstDist())
+            if (detail::acceptsCandidate(d, rs))
                 rs.addPoint(
                     static_cast<typename RESULTSET::DistanceType>(d),
                     static_cast<typename RESULTSET::IndexType>(node->ptIdx));
@@ -5046,7 +5071,7 @@ class KDTreeSingleIndexIncrementalAdaptor
         if (!node->deleted)
         {
             const DistanceType d = distance_.evalMetric(vec, node->ptIdx, dim);
-            if (d < rs.worstDist())
+            if (detail::acceptsCandidate(d, rs))
                 rs.addPoint(
                     static_cast<typename RESULTSET::DistanceType>(d),
                     static_cast<typename RESULTSET::IndexType>(node->ptIdx));

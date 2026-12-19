@@ -406,6 +406,30 @@ TEST(kdtree, unsigned_radius_search)
     EXPECT_TRUE(found == expected);
 }
 
+#ifdef NANOFLANN_FIRST_MATCH
+TEST(kdtree, first_match_at_capacity)
+{
+    // At the midpoint the right leaf (index 1) is visited first.
+    PointCloud<double> cloud;
+    cloud.pts.push_back({-1, 0, 0});
+    cloud.pts.push_back({1, 0, 0});
+    using metric_t = L2_Simple_Adaptor<double, PointCloud<double>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<double>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const double query[3] = {0, 0, 0};
+    uint32_t     id       = 2;
+    double       dist     = 0;
+    ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+    EXPECT_EQ(id, 0u);
+    EXPECT_EQ(dist, 1.0);
+
+    EXPECT_EQ(index.rknnSearch(query, 1, &id, &dist, 1.0), 0u);
+    ASSERT_EQ(index.rknnSearch(query, 1, &id, &dist, 2.0), 1u);
+    EXPECT_EQ(id, 0u);
+}
+#endif
+
 TEST(kdtree, heavy_ties_vs_bruteforce)
 {
     // Coordinates drawn from a handful of integers, so many points lie exactly
