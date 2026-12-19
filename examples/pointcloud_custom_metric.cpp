@@ -26,6 +26,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *************************************************************************/
 
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
 #include <iostream>
@@ -38,7 +39,11 @@ using namespace nanoflann;
 
 // This example demonstrate how to embed a custom parameter "myParam" into
 // the metric class My_Custom_Metric_Adaptor, whose constructor accepts
-// arbitrary parameters:
+// arbitrary parameters. Here, the distance is sum(|a_i - b_i|^myParam).
+//
+// A custom metric must keep the per-coordinate terms from accum_dist()
+// non-negative, and their sum must never exceed evalMetric() for any point, or
+// the search would prune regions holding the true neighbors.
 
 namespace
 {
@@ -64,7 +69,7 @@ struct My_Custom_Metric_Adaptor
         for (size_t i = 0; i < size; ++i)
         {
             const DistanceType diff = a[i] - data_source.kdtree_get_pt(b_idx, i);
-            result += std::pow(diff, _myParam);
+            result += std::pow(std::abs(diff), _myParam);
         }
         return result;
     }
@@ -72,7 +77,7 @@ struct My_Custom_Metric_Adaptor
     template <typename U, typename V>
     inline DistanceType accum_dist(const U a, const V b, const size_t) const
     {
-        return std::pow((a - b), _myParam);
+        return std::pow(std::abs(a - b), _myParam);
     }
 };
 

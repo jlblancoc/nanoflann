@@ -190,8 +190,13 @@ Refer to the examples below or to the C++ API of [nanoflann::KDTreeSingleIndexAd
 
 ### 1.6. What can't *nanoflann* do?
 
-  * Use other distance metrics apart from L1, L2, L-infinity, and the compile-time product
-    manifolds (R^n, SO(2), SO(3), SE(2), SE(3), S^N, tori, and products).
+  * Use distance metrics that cannot be bounded coordinate by coordinate. Besides
+    L1, L2, L-infinity, and the compile-time product manifolds (R^n, SO(2), SO(3),
+    SE(2), SE(3), S^N, tori, and products), a custom metric is possible (see
+    [pointcloud_custom_metric.cpp](https://github.com/jlblancoc/nanoflann/blob/master/examples/pointcloud_custom_metric.cpp)),
+    but its per-coordinate terms (`accum_dist()`) must be non-negative and never
+    add up to more than the distance itself (`evalMetric()`).
+  * Search for the farthest points.
   * Only the C++ interface exists: there is no support for C, MATLAB or Python.
   * There is no automatic algorithm configuration (as described in the original Muja & Lowe's paper).
 

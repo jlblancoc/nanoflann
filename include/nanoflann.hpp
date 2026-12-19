@@ -777,6 +777,18 @@ void load_value(std::istream& stream, std::vector<T, A>& value)
 /** @} */
 
 /** @addtogroup metric_grp Metric (distance) classes
+ *
+ * A custom metric (see examples/pointcloud_custom_metric.cpp) provides:
+ *  - `evalMetric(a, b_idx, size)`: the distance between the query \a a and the
+ *    dataset point \a b_idx.
+ *  - `accum_dist(a, b, dim)`: the contribution of one coordinate \a dim, used to
+ *    bound the distance to whole regions of the tree.
+ *
+ * Both must be non-negative, and for any point the contributions of its
+ * coordinates, summed (or their maximum, for an is_max_metric), must never
+ * exceed its evalMetric(): otherwise the search prunes regions that hold the
+ * true neighbors. For the same reason, the tree cannot search for the
+ * farthest points.
  * @{ */
 
 struct Metric
