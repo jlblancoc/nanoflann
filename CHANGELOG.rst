@@ -2,6 +2,47 @@
 Changelog for package nanoflann
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Merge pull request `#333 <https://github.com/jlblancoc/nanoflann/issues/333>`_ from Boulea7/refresh-subset-membership
+  Clear omitted point mappings when rebuilding from a subset
+* Incremental MT index: report the slots dropped by a bulk addPoints()
+  A batch larger than half the live count makes the active tree bulk-build,
+  even with inline rebuilds disabled, which drops its tombstones. Those slots
+  were never reported by acquireRemovedPoints(), so a caller recycling slots
+  kept growing its dataset. Forward them, held back while a background
+  rebuild is in flight since the fresh tree may still use them, and never
+  report a slot that the installed tree uses.
+  The handoffs reserve room (growing geometrically) before taking the
+  reports, and run before an operation changes anything, so an allocation
+  failure neither loses nor repeats a report. Also document that the rebuild
+  callback must not add nor remove points, and that disabling collection
+  drops pending reports.
+* Incremental index: never release nor report a slot still in use
+  - Test that removing the indices omitted by buildFromIndices() on a
+  populated index does not affect the kept points.
+  - Dropping a tombstone no longer releases an index that a newer node holds
+  (the index was added again), which left a live point that removePoint()
+  could not remove and its slot reported as free.
+  - buildFromIndices() drops any pending report of an index it selects.
+  - Document when a removed index may be reused: with reports enabled, only
+  once acquireRemovedPoints() reports it; otherwise, once referencesIndex()
+  is false. Also document the buildFromIndices() preconditions.
+  - Add pendingRemovedCount(), for the multi-threaded wrapper.
+* Document why a removal call rebuilds a single deletion scapegoat
+  Rebuilding every scapegoat found in the same call reclaims tombstones
+  sooner, but benchmarks on sliding-window maps show it costs more update and
+  query time, so keep the current behavior and say why.
+* Clear omitted point mappings when rebuilding from a subset
+* release.py: parse package.xml as XML; keep "<" in release notes
+  - The package version (and name) are read from the XML elements, so a
+  <version> inside a comment is never taken.
+  - "<" in changelog entries is escaped outside code spans, so Markdown
+  does not hide text like "<map>" as an HTML tag.
+  - Release workflow: actions/checkout pinned to v7.0.1 (was v4.4.0), as in
+  the other repositories.
+* Contributors: Boulea7, Jose Luis Blanco-Claraco
+
 2.1.0 (2026-12-15)
 ------------------
 * README: remove the EOL Kilted row from the badges table
