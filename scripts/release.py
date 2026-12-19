@@ -337,7 +337,7 @@ def prepare(args):
     print("  1) Review it:  git show %s" % new_version_str)
     print("  2) Publish:    git push origin master && git push origin %s" % new_version_str)
     print("  3) Release to each ROS distro, e.g.:")
-    print("       bloom-release nanoflann --rosdistro humble --track humble")
+    print("       bloom-release nanoflann_vendor --rosdistro humble --track humble")
     print("")
     print("Pushing the tag triggers the workflow that creates the GitHub release.")
 
