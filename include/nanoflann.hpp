@@ -576,7 +576,8 @@ inline bool acceptsCandidate(D dist, RESULTSET& result)
  *  floating-point types. The bound and the point metric sum the same terms in
  *  a different order, so rounding can leave the bound of a subtree above the
  *  distance of a point inside it; the slack keeps such a subtree from being
- *  pruned. Point distances are still compared exactly. */
+ *  pruned. The searches lower it further at every bound update (see
+ *  pruneFactorAfterUpdate()). Point distances are still compared exactly. */
 template <typename DistanceType>
 inline DistanceType pruneFactor(const float eps, const size_t, std::false_type)
 {
@@ -594,6 +595,25 @@ inline DistanceType pruneFactor(const float eps, const size_t dim)
 {
     return pruneFactor<DistanceType>(
         eps, dim, typename std::is_floating_point<DistanceType>::type());
+}
+
+/** The pruneFactor() for a subtree whose bound went through one more
+ *  accum_replace(). Each update rounds by at most one epsilon relative to the
+ *  new bound, so the slack grows by that much at every update along a path. */
+template <typename DistanceType>
+inline DistanceType pruneFactorAfterUpdate(const DistanceType factor, std::false_type)
+{
+    return factor;
+}
+template <typename DistanceType>
+inline DistanceType pruneFactorAfterUpdate(const DistanceType factor, std::true_type)
+{
+    return factor * (1 - std::numeric_limits<DistanceType>::epsilon());
+}
+template <typename DistanceType>
+inline DistanceType pruneFactorAfterUpdate(const DistanceType factor)
+{
+    return pruneFactorAfterUpdate(factor, typename std::is_floating_point<DistanceType>::type());
 }
 }  // namespace detail
 
@@ -2081,10 +2101,14 @@ class KDTreeBaseClass
         DistanceType dst = dists[idx];
         mindist =
             detail::accum_replace(mindist, dst, cut_dist, typename is_max_metric<Distance>::type());
-        dists[idx] = cut_dist;
-        if (mindist * epsError <= result_set.worstDist())
+        dists[idx]                     = cut_dist;
+        const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+        if (mindist * farEpsError <= result_set.worstDist())
         {
-            if (!searchLevel(result_set, vec, otherChild, mindist, dists, epsError)) return false;
+            if (!searchLevel(result_set, vec, otherChild, mindist, dists, farEpsError))
+            {
+                return false;
+            }
         }
         dists[idx] = dst;
         return true;
@@ -2222,10 +2246,14 @@ class KDTreeBaseClass
         {
             gateMindist += obj.distance_.quaternionBlockTightening(vec, region, dists, veclen(obj));
         }
-        if (gateMindist * epsError <= result_set.worstDist())
+        const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+        if (gateMindist * farEpsError <= result_set.worstDist())
         {
-            if (!searchLevelManifold(result_set, vec, otherChild, mindist, dists, region, epsError))
+            if (!searchLevelManifold(
+                    result_set, vec, otherChild, mindist, dists, region, farEpsError))
+            {
                 return false;
+            }
         }
         dists[idx]  = dst;
         region[idx] = cur;
@@ -5084,9 +5112,12 @@ class KDTreeSingleIndexIncrementalAdaptor
         const DistanceType dst = dists[axis];
         const DistanceType newmin =
             detail::accum_replace(mindist, dst, cut, typename is_max_metric<Distance>::type());
-        dists[axis] = cut;
-        if (newmin * epsError <= rs.worstDist())
-            searchLevelInc(rs, vec, farChild, newmin, dists, epsError, dim);
+        dists[axis]                    = cut;
+        const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+        if (newmin * farEpsError <= rs.worstDist())
+        {
+            searchLevelInc(rs, vec, farChild, newmin, dists, farEpsError, dim);
+        }
         dists[axis] = dst;
     }
 
@@ -5167,8 +5198,11 @@ class KDTreeSingleIndexIncrementalAdaptor
             {
                 gateMin += distance_.quaternionBlockTightening(vec, farChild->box, dists, dim);
             }
-            if (gateMin * epsError <= rs.worstDist())
-                searchLevelIncManifold(rs, vec, farChild, newmin, dists, epsError, dim);
+            const DistanceType farEpsError = detail::pruneFactorAfterUpdate(epsError);
+            if (gateMin * farEpsError <= rs.worstDist())
+            {
+                searchLevelIncManifold(rs, vec, farChild, newmin, dists, farEpsError, dim);
+            }
             dists[axis] = dst;
         }
     }

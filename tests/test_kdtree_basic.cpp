@@ -498,6 +498,44 @@ TEST(kdtree, first_match_grouped_l2_sum)
     EXPECT_EQ(id, 0u);
 }
 
+TEST(kdtree, first_match_repeated_bound_updates)
+{
+    // Inserting without rebalancing makes a chain of nodes along which the bound
+    // is updated dozens of times on the same axis, each update rounding upward.
+    // Indices 0 and 6 are at the same distance; 6 is found first.
+    using cloud_t    = PointCloud<float>;
+    const float    e = std::numeric_limits<float>::epsilon();
+    const uint32_t n = 87;
+    cloud_t        cloud;
+    cloud.pts.resize(n);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        cloud.pts[n - 1 - i] = {std::sqrt(float(i / 2) * 0.6f * e), 1.0f, 0.0f};
+    }
+    cloud.pts[n - 1 - 80].y = std::nextafter(1.0f, 2.0f);
+
+    using metric_t = L2_Simple_Adaptor<float, cloud_t>;
+    KDTreeSingleIndexIncrementalAdaptor<metric_t, cloud_t, 2> index(2, cloud);
+    index.setInlineRebuild(false);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        index.addPoint(n - 1 - i);
+    }
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if (i != 0 && i != 6)
+        {
+            index.removePoint(i);
+        }
+    }
+
+    const float query[2] = {0, 0};
+    uint32_t    id       = 99;
+    float       dist     = 0;
+    ASSERT_EQ(index.knnSearch(query, 1, &id, &dist), 1u);
+    EXPECT_EQ(id, 0u);
+}
+
 TEST(kdtree, first_match_sorted_radius_search)
 {
     // Sorted radius results list equal distances by increasing index.
