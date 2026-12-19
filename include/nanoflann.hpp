@@ -4107,6 +4107,9 @@ class KDTreeSingleIndexIncrementalAdaptor
         {
             buildBuf_.clear();
             collectLiveAndFree(iroot_, buildBuf_);  // recycle existing nodes
+            // The new selection may omit live points. Clear their old mappings
+            // before buildBalanced registers the selected indices.
+            for (IndexType idx : buildBuf_) nodeOfPoint_[idx] = nullptr;
             iroot_ = nullptr;
         }
         buildBuf_.assign(idxs.begin(), idxs.end());

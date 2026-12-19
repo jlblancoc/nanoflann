@@ -375,6 +375,7 @@ TEST(kdtree_incremental, buildFromIndices_boundingBox_reserve)
     std::set<uint32_t> kept(subset.begin(), subset.end());
     for (uint32_t i = 0; i < N; ++i)
     {
+        EXPECT_EQ(index.referencesIndex(i), kept.count(i) != 0);
         const double q[3] = {cloud.pts[i].x, cloud.pts[i].y, cloud.pts[i].z};
         uint32_t     ri;
         double       rd;
