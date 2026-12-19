@@ -3977,7 +3977,9 @@ class KDTreeSingleIndexIncrementalAdaptor
     /** \name Modifiers
      * @{ */
 
-    /** Insert a single point (by its index in the dataset). */
+    /** Insert a single point (by its index in the dataset). The index must not
+     *  be in use already, live or removed (see referencesIndex() and
+     *  acquireRemovedPoints()), or it would be duplicated. */
     void addPoint(IndexType idx)
     {
         ensureNodeMap(idx);
@@ -3986,6 +3988,7 @@ class KDTreeSingleIndexIncrementalAdaptor
     }
 
     /** Insert all points with indices in the inclusive range [start, end].
+     *  As in addPoint(), none of them may be in use already.
      *
      *  When the batch is large relative to the current tree (an empty tree, or
      *  a batch comparable to the live count — e.g. a full LiDAR scan rebuilding
@@ -4015,7 +4018,9 @@ class KDTreeSingleIndexIncrementalAdaptor
         syncRootBox();
     }
 
-    /** Lazily remove the point with the given index (no-op if absent/removed). */
+    /** Lazily remove the point with the given index (no-op if absent/removed).
+     *  Its coordinates stay in use until a rebuild drops it: see
+     *  acquireRemovedPoints() before overwriting them in the dataset. */
     void removePoint(IndexType idx)
     {
         if (idx >= nodeOfPoint_.size()) return;
@@ -4056,7 +4061,8 @@ class KDTreeSingleIndexIncrementalAdaptor
     }
 
     /** Enable/disable recording of physically-evicted point indices, returned
-     *  by acquireRemovedPoints(). Off by default (cost-free when unused). */
+     *  by acquireRemovedPoints(). Off by default (cost-free when unused).
+     *  Disabling it also drops the reports not acquired yet. */
     void setCollectRemovedPoints(bool enable)
     {
         collectRemoved_ = enable;
@@ -4064,13 +4070,22 @@ class KDTreeSingleIndexIncrementalAdaptor
     }
 
     /** Move out the list of point indices physically dropped (during rebuilds)
-     *  since the last call. Requires setCollectRemovedPoints(true). */
+     *  since the last call. Requires setCollectRemovedPoints(true).
+     *
+     *  A removed point (removePoint / removeBox / removeOutsideBox) stays in the
+     *  tree, and its coordinates in use, until a rebuild drops it. Only then
+     *  may its dataset slot be overwritten or its index added again: with
+     *  reports enabled, once it is reported here (a slot reused earlier would
+     *  still be reported later); otherwise, once referencesIndex() is false. */
     std::vector<IndexType> acquireRemovedPoints()
     {
         std::vector<IndexType> out;
         out.swap(removedSink_);
         return out;
     }
+
+    /** Number of point indices that acquireRemovedPoints() would return now. */
+    NANOFLANN_NODISCARD Size pendingRemovedCount() const noexcept { return removedSink_.size(); }
 
     /** Enable/disable inline (synchronous) rebalancing. When disabled the index
      *  only appends and lazily tombstones; balance must be restored externally
@@ -4094,7 +4109,13 @@ class KDTreeSingleIndexIncrementalAdaptor
     }
 
     /** Discard the current tree and bulk-build a fresh, balanced tree over the
-     *  given point indices. O(M log M). Reuses recycled nodes via the pool. */
+     *  given point indices. O(M log M). Reuses recycled nodes via the pool.
+     *
+     *  \a idxs must not contain duplicates. With setCollectRemovedPoints(true),
+     *  calling it on a populated index reports the removed points of the
+     *  current tree that \a idxs does not select again, but not the live
+     *  points that \a idxs omits, and drops any pending report of an index
+     *  that \a idxs selects. */
     void buildFromIndices(const std::vector<IndexType>& idxs)
     {
         // Validate (and grow the point->node map) before touching the current
@@ -4109,13 +4130,22 @@ class KDTreeSingleIndexIncrementalAdaptor
             collectLiveAndFree(iroot_, buildBuf_);  // recycle existing nodes
             // The new selection may omit live points. Clear their old mappings
             // before buildBalanced registers the selected indices.
-            for (IndexType idx : buildBuf_) nodeOfPoint_[idx] = nullptr;
+            for (IndexType idx : buildBuf_)
+            {
+                nodeOfPoint_[idx] = nullptr;
+            }
             iroot_ = nullptr;
         }
         buildBuf_.assign(idxs.begin(), idxs.end());
         iroot_      = buildBalanced(buildBuf_, 0, buildBuf_.size(), 0, nullptr);
         liveCount_  = buildBuf_.size();
         totalCount_ = liveCount_;
+        // A removed point selected again is in use: its slot is not free.
+        removedSink_.erase(
+            std::remove_if(
+                removedSink_.begin(), removedSink_.end(),
+                [this](IndexType idx) { return referencesIndex(idx); }),
+            removedSink_.end());
         syncRootBox();
     }
 
@@ -4750,7 +4780,7 @@ class KDTreeSingleIndexIncrementalAdaptor
         if (!node->deleted)
             out.push_back(node->ptIdx);
         else
-            dropDeadPoint(node->ptIdx);
+            dropDeadPoint(node);
         collectLiveAndFree(node->child1, out);
         collectLiveAndFree(node->child2, out);
         recycleNode(node);
@@ -4759,16 +4789,27 @@ class KDTreeSingleIndexIncrementalAdaptor
     void freeDeadSubtree(INode* node)
     {
         if (!node) return;
-        dropDeadPoint(node->ptIdx);
+        dropDeadPoint(node);
         freeDeadSubtree(node->child1);
         freeDeadSubtree(node->child2);
         recycleNode(node);
     }
 
-    void dropDeadPoint(IndexType idx)
+    /** Release the index of a tombstoned node that leaves the tree. */
+    void dropDeadPoint(const INode* node)
     {
-        if (idx < nodeOfPoint_.size()) nodeOfPoint_[idx] = nullptr;
-        if (collectRemoved_) removedSink_.push_back(idx);
+        // If the index was added again before this node was dropped (not
+        // supported, see addPoint()), a newer node holds it: leave it alone.
+        const IndexType idx = node->ptIdx;
+        if (idx >= nodeOfPoint_.size() || nodeOfPoint_[idx] != node)
+        {
+            return;
+        }
+        nodeOfPoint_[idx] = nullptr;
+        if (collectRemoved_)
+        {
+            removedSink_.push_back(idx);
+        }
     }
 
     /** DFS collecting live point indices (skips tombstoned points/subtrees). */

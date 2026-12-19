@@ -382,6 +382,107 @@ TEST(kdtree_incremental, buildFromIndices_boundingBox_reserve)
         ASSERT_EQ(index.knnSearch(q, 1, &ri, &rd), 1u);
         EXPECT_TRUE(kept.count(ri) == 1);
     }
+
+    // Removing the omitted indices must not affect the kept points.
+    for (uint32_t i = 1; i < N; i += 2)
+    {
+        index.removePoint(i);
+    }
+    EXPECT_EQ(index.size(), subset.size());
+    for (uint32_t i : subset)
+    {
+        const double q[3] = {cloud.pts[i].x, cloud.pts[i].y, cloud.pts[i].z};
+        uint32_t     ri;
+        double       rd;
+        ASSERT_EQ(index.knnSearch(q, 1, &ri, &rd), 1u);
+        EXPECT_EQ(rd, 0.0);
+    }
+}
+
+// buildFromIndices() on a populated index must report the slots of the removed
+// points it drops, but not of those that the new selection includes again.
+TEST(kdtree_incremental, buildFromIndices_reports_only_dropped_removed_points)
+{
+    inc_cloud_t cloud;
+    inc_tree_t  index(3, cloud);
+    index.setInlineRebuild(false);  // keep the tombstones in the tree
+    index.setCollectRemovedPoints(true);
+    for (int i = 0; i < 100; ++i)
+    {
+        cloud.pts.push_back({static_cast<double>(i), 0.0, 0.0});
+    }
+    index.addPoints(0, 99);
+    index.removePoint(10);  // selected again below
+    index.removePoint(20);  // not selected again
+
+    std::vector<uint32_t> idxs;
+    for (uint32_t i = 0; i < 50; ++i)
+    {
+        if (i != 20)
+        {
+            idxs.push_back(i);
+        }
+    }
+    index.buildFromIndices(idxs);
+    EXPECT_EQ(index.acquireRemovedPoints(), std::vector<uint32_t>{20});
+    EXPECT_TRUE(index.referencesIndex(10));
+    EXPECT_EQ(index.size(), idxs.size());
+
+    // Same for a report still pending from an earlier rebuild.
+    inc_tree_t other(3, cloud);
+    other.setCollectRemovedPoints(true);
+    other.addPoints(0, 99);
+    inc_tree_t::BoundingBox box;
+    box[0] = {-1.0, 60.5};
+    box[1] = {-1.0, 1.0};
+    box[2] = {-1.0, 1.0};
+    other.removeBox(box);  // most of the tree: rebuilt now, 0..60 reported
+    ASSERT_EQ(other.pendingRemovedCount(), 61u);
+    ASSERT_FALSE(other.referencesIndex(5));
+    other.buildFromIndices({5, 70, 80});
+    const std::vector<uint32_t> reported = other.acquireRemovedPoints();
+    EXPECT_EQ(std::count(reported.begin(), reported.end(), 5u), 0);
+    EXPECT_EQ(reported.size(), 60u);
+    EXPECT_TRUE(other.referencesIndex(5));
+}
+
+// Adding an index again before its removed node is reclaimed is not supported,
+// but must neither report its slot as free while live nor lose its mapping.
+TEST(kdtree_incremental, readd_before_reclaim_keeps_slot_in_use)
+{
+    for (const bool moved : {false, true})
+    {
+        inc_cloud_t cloud;
+        inc_tree_t  index(3, cloud);
+        index.setCollectRemovedPoints(true);
+        for (int i = 0; i < 1000; ++i)
+        {
+            cloud.pts.push_back({0.1 * i, 0.0, 0.0});
+        }
+        index.addPoints(0, 999);
+
+        const uint32_t k = 100;  // x = 10
+        index.removePoint(k);
+        if (moved)
+        {
+            cloud.pts[k] = {90.05, 0.0, 0.0};
+        }
+        index.addPoint(k);
+
+        // Reclaim the region next to the old node of k (but not k itself).
+        inc_tree_t::BoundingBox box;
+        box[0] = {10.05, 15.0};
+        box[1] = {-1.0, 1.0};
+        box[2] = {-1.0, 1.0};
+        index.removeBox(box);
+
+        const std::vector<uint32_t> reported = index.acquireRemovedPoints();
+        EXPECT_EQ(std::count(reported.begin(), reported.end(), k), 0) << "moved=" << moved;
+        EXPECT_TRUE(index.referencesIndex(k)) << "moved=" << moved;
+        const size_t before = index.size();
+        index.removePoint(k);
+        EXPECT_EQ(index.size(), before - 1) << "moved=" << moved;
+    }
 }
 
 // Insert into a region whose subtree was bulk-killed by removeOutsideBox while
