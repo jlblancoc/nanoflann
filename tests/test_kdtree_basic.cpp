@@ -434,6 +434,77 @@ TEST(kdtree, rounded_subtree_bound_keeps_closer_point)
     EXPECT_EQ(index.rknnSearch(query, 1, &id, &dist, radius), d0 == d1 ? 0u : 1u);
 }
 
+namespace
+{
+template <typename T>
+size_t radius_search_after_repeated_updates()
+{
+    // On the path to the last point the x bound is updated a dozen times, and
+    // each increase is an integer minus 15/32 ulps, so every addition rounds up.
+    PointCloud<T> cloud;
+    const T       e = std::numeric_limits<T>::epsilon();
+    for (int i = 0; i < 13; i++)
+    {
+        cloud.pts.push_back({(4096 - (1 << (12 - i)) - T(i) * 15 / 32) * e, T(1), T(0)});
+    }
+    using metric_t = L1_Adaptor<T, PointCloud<T>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<T>, 2> index(
+        2, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const T                              query[2] = {0, 0};
+    std::vector<ResultItem<uint32_t, T>> matches;
+    return index.radiusSearch(query, 1 + 4090 * e, matches);
+}
+}  // namespace
+
+TEST(kdtree, rounding_across_repeated_bound_updates)
+{
+    // All the points are strictly inside the radius.
+    EXPECT_EQ(radius_search_after_repeated_updates<float>(), 13u);
+    EXPECT_EQ(radius_search_after_repeated_updates<double>(), 13u);
+}
+
+namespace
+{
+// Stops the search at the second point it receives.
+class StopAtSecondPointResultSet
+{
+   public:
+    using DistanceType = double;
+    using IndexType    = uint32_t;
+
+    size_t       size() const { return found.size(); }
+    bool         full() const { return true; }
+    DistanceType worstDist() const { return std::numeric_limits<DistanceType>::max(); }
+    void         sort() {}
+    bool         addPoint(DistanceType, IndexType index)
+    {
+        found.push_back(index);
+        return found.size() < 2;
+    }
+
+    std::vector<IndexType> found;
+};
+}  // namespace
+
+TEST(kdtree, result_set_stops_search)
+{
+    // With one point per leaf, the second point is reached through a far child.
+    PointCloud<double> cloud;
+    for (int i = 0; i < 10; i++)
+    {
+        cloud.pts.push_back({double(i), 0, 0});
+    }
+    using metric_t = L2_Simple_Adaptor<double, PointCloud<double>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<double>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    const double               query[3] = {4.6, 0, 0};
+    StopAtSecondPointResultSet result;
+    index.findNeighbors(result, query);
+    EXPECT_EQ(result.found.size(), 2u);
+}
+
 #ifdef NANOFLANN_FIRST_MATCH
 TEST(kdtree, first_match_at_capacity)
 {
