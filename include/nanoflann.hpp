@@ -272,6 +272,12 @@ struct IndexDist_Sorter
     template <typename PairType>
     bool operator()(const PairType& p1, const PairType& p2) const
     {
+#ifdef NANOFLANN_FIRST_MATCH
+        if (p1.second == p2.second)
+        {
+            return p1.first < p2.first;
+        }
+#endif
         return p1.second < p2.second;
     }
 };

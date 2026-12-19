@@ -497,6 +497,28 @@ TEST(kdtree, first_match_grouped_l2_sum)
     ASSERT_EQ(tree.index->knnSearch(query.data(), 1, &id, &dist), 1u);
     EXPECT_EQ(id, 0u);
 }
+
+TEST(kdtree, first_match_sorted_radius_search)
+{
+    // Sorted radius results list equal distances by increasing index.
+    PointCloud<double> cloud;
+    for (int i = 0; i < 200; i++)
+    {
+        cloud.pts.push_back({double(i % 2), 0, 0});
+    }
+    using metric_t = L2_Simple_Adaptor<double, PointCloud<double>>;
+    KDTreeSingleIndexAdaptor<metric_t, PointCloud<double>, 3> index(
+        3, cloud, KDTreeSingleIndexAdaptorParams(4));
+
+    const double                              query[3] = {0.5, 0, 0};
+    std::vector<ResultItem<uint32_t, double>> matches;
+    ASSERT_EQ(index.radiusSearch(query, 1.0, matches), cloud.pts.size());
+    for (size_t i = 1; i < matches.size(); i++)
+    {
+        EXPECT_EQ(matches[i].second, matches[i - 1].second);
+        EXPECT_LT(matches[i - 1].first, matches[i].first);
+    }
+}
 #endif
 
 TEST(kdtree, heavy_ties_vs_bruteforce)
