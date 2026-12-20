@@ -784,11 +784,17 @@ void load_value(std::istream& stream, std::vector<T, A>& value)
  *  - `accum_dist(a, b, dim)`: the contribution of one coordinate \a dim, used to
  *    bound the distance to whole regions of the tree.
  *
- * Both must be non-negative, and for any point the contributions of its
- * coordinates, summed (or their maximum, for an is_max_metric), must never
- * exceed its evalMetric(): otherwise the search prunes regions that hold the
- * true neighbors. For the same reason, the tree cannot search for the
- * farthest points.
+ * Both must be non-negative, and the search relies on two more properties,
+ * or it prunes regions that hold the true neighbors:
+ *  - For any point, the contributions of its coordinates, summed (or their
+ *    maximum, for an is_max_metric), never exceed its evalMetric().
+ *  - accum_dist(a, b, dim) never decreases as \a b moves away from \a a: the
+ *    search evaluates it at the edge of a region, as a bound for every point
+ *    beyond that edge.
+ *
+ * Hence, the tree cannot search for the farthest points, and periodic
+ * coordinates (angles) need the manifold metrics instead (C++17, see
+ * manifold_grp).
  * @{ */
 
 struct Metric

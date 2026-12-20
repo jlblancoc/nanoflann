@@ -42,8 +42,9 @@ using namespace nanoflann;
 // arbitrary parameters. Here, the distance is sum(|a_i - b_i|^myParam).
 //
 // A custom metric must keep the per-coordinate terms from accum_dist()
-// non-negative, and their sum must never exceed evalMetric() for any point, or
-// the search would prune regions holding the true neighbors.
+// non-negative and growing as the coordinates move apart, and their sum must
+// never exceed evalMetric() for any point (see the metric docs in
+// nanoflann.hpp), or the search would prune regions holding the true neighbors.
 
 namespace
 {
