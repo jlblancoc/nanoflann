@@ -169,6 +169,45 @@ TEST(kdtree, dynamic_search_methods)
     }
 }
 
+namespace
+{
+// Accepts the first point found, then stops the search.
+class StopAtFirstPointResultSet
+{
+   public:
+    using DistanceType = double;
+    using IndexType    = uint32_t;
+
+    size_t       size() const { return found.size(); }
+    bool         full() const { return true; }
+    DistanceType worstDist() const { return std::numeric_limits<DistanceType>::max(); }
+    void         sort() {}
+    bool         addPoint(DistanceType, IndexType index)
+    {
+        found.push_back(index);
+        return false;
+    }
+
+    std::vector<IndexType> found;
+};
+}  // namespace
+
+TEST(kdtree, dynamic_result_set_stops_search)
+{
+    // Three points live in two sub-trees: stopping in the first one must not
+    // search the other.
+    PointCloud<double> cloud;
+    cloud.pts       = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {2.0, 0.0, 0.0}};
+    using dynamic_t = KDTreeSingleIndexDynamicAdaptor<
+        L2_Simple_Adaptor<double, PointCloud<double>>, PointCloud<double>, 3>;
+    dynamic_t index(3, cloud, KDTreeSingleIndexAdaptorParams(10));
+
+    const double              query[3] = {0.0, 0.0, 0.0};
+    StopAtFirstPointResultSet result;
+    EXPECT_EQ(index.radiusSearchCustomCallback(query, result), 1u);
+    EXPECT_EQ(result.found.size(), 1u);
+}
+
 // Test that repeated removePoint/addPoints cycles work correctly.
 // This exercises the case where the dynamic adaptor's internal pointCount_
 // grows beyond kdtree_get_point_count() due to re-adding removed points,

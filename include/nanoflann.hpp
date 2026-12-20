@@ -2130,9 +2130,10 @@ class KDTreeBaseClass
      * Shared search body of the indices whose nodes live in nodes_ (static and
      * dynamic sub-trees): manifold metrics need the topology-aware search, the
      * Euclidean searchLevel() pruning is not admissible for them.
+     * \return false if the result set stopped the search.
      */
     template <class RESULTSET>
-    void searchFromRoot(
+    bool searchFromRoot(
         RESULTSET& result, const ElementType* vec, const SearchParameters& searchParams) const
     {
         const Derived&     obj = static_cast<const Derived&>(*this);
@@ -2148,12 +2149,12 @@ class KDTreeBaseClass
             // Mutable copy of the root region, carried down the recursion so the
             // pruning bound is computed against full per-coordinate child arcs.
             BoundingBox region(root_bbox_);
-            searchLevelManifold(result, vec, nodes_.data(), dist, dists, region, epsError);
+            return searchLevelManifold(result, vec, nodes_.data(), dist, dists, region, epsError);
         }
         else
 #endif
         {
-            searchLevel(result, vec, nodes_.data(), dist, dists, epsError);
+            return searchLevel(result, vec, nodes_.data(), dist, dists, epsError);
         }
     }
 
@@ -3562,6 +3563,22 @@ class KDTreeSingleIndexDynamicAdaptor_
         return result.full();
     }
 
+    /** Like findNeighbors(), but without sorting the results, and returning
+     *  false if the result set stopped the search (its addPoint() returned
+     *  false), so KDTreeSingleIndexDynamicAdaptor does not search the next
+     *  sub-trees either. */
+    template <typename RESULTSET>
+    bool searchUnsorted(
+        RESULTSET& result, const ElementType* vec, const SearchParameters& searchParams) const
+    {
+        assert(vec);
+        if (this->size(*this) == 0 || Base::nodes_.empty())
+        {
+            return true;
+        }
+        return this->searchFromRoot(result, vec, searchParams);
+    }
+
     /**
      * Find the "num_closest" nearest neighbors to the \a query_point[0:dim-1].
      * Their indices are stored inside the result object. \sa radiusSearch,
@@ -3863,12 +3880,13 @@ class KDTreeSingleIndexDynamicAdaptor
     {
         // The result set is shared (accumulated) across all sub-trees, so a
         // radius search must be sorted only once, at the very end, rather than
-        // re-sorting the cumulative vector inside each sub-tree's findNeighbors.
-        SearchParameters unsortedParams = searchParams;
-        unsortedParams.sorted           = false;
+        // re-sorting the cumulative vector inside each sub-tree.
         for (size_t i = 0; i < treeCount_; i++)
         {
-            index_[i].findNeighbors(result, &vec[0], unsortedParams);
+            if (!index_[i].searchUnsorted(result, &vec[0], searchParams))
+            {
+                break;
+            }
         }
         if (searchParams.sorted)
         {
