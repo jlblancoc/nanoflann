@@ -530,6 +530,61 @@ TEST(kdtree_incremental, pushdown_delete_into_killed_region)
     EXPECT_NEAR(rd, 0.0, 1e-9);
 }
 
+// removeBox() kills a whole subtree by flagging only its top node. Removing that
+// node's point again must be a no-op, as for the other points of the subtree:
+// counting it twice made the dead points below it show up in searches again.
+TEST(kdtree_incremental, removePoint_after_removeBox_is_noop)
+{
+    for (const bool inlineRebuild : {true, false})
+    {
+        srand(5);
+        inc_cloud_t    cloud;
+        inc_tree_t     index(3, cloud);
+        const uint32_t N = 2000;
+        for (uint32_t i = 0; i < N; ++i)
+            cloud.pts.push_back(
+                {10.0 * (rand() % 1000) / 1000.0, 10.0 * (rand() % 1000) / 1000.0,
+                 10.0 * (rand() % 1000) / 1000.0});
+        index.setInlineRebuild(inlineRebuild);
+        index.addPoints(0, N - 1);
+
+        inc_tree_t::BoundingBox box;
+        for (int d = 0; d < 3; ++d)
+        {
+            box[d].low  = 2.0;
+            box[d].high = 8.0;
+        }
+        index.removeBox(box);
+
+        std::set<uint32_t>    live;
+        std::vector<uint32_t> removed;
+        for (uint32_t i = 0; i < N; ++i)
+        {
+            bool inside = true;
+            for (int d = 0; d < 3; ++d)
+            {
+                const double v = cloud.kdtree_get_pt(i, d);
+                inside         = inside && v >= box[d].low && v <= box[d].high;
+            }
+            if (inside)
+                removed.push_back(i);
+            else
+                live.insert(i);
+        }
+        ASSERT_FALSE(removed.empty());
+        ASSERT_EQ(index.size(), live.size());
+
+        for (const uint32_t i : removed) index.removePoint(i);
+        EXPECT_EQ(index.size(), live.size());
+
+        const double          q[3] = {5.0, 5.0, 5.0};
+        std::vector<uint32_t> idx(N);
+        std::vector<double>   dist(N);
+        const size_t          n = index.knnSearch(q, N, idx.data(), dist.data());
+        EXPECT_EQ(std::set<uint32_t>(idx.begin(), idx.begin() + n), live);
+    }
+}
+
 // ===========================================================================
 //  Tests for saveIndex()/loadIndex() (tree-topology persistence)
 // ===========================================================================
