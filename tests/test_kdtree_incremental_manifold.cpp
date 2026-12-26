@@ -501,7 +501,8 @@ TEST(incr_manifold, mt_churn_vs_bruteforce)
         static_cast<int>(Space::ambient), uint32_t>;
 
     ManifoldCloud<T> cloud;
-    std::mt19937     rng(0x7777u);
+    cloud.pts.reserve(40 * 200);  // stable storage for the background reads
+    std::mt19937 rng(0x7777u);
     // small min_rebuild_size so background rebuilds actually fire in the test.
     mt_t               index(static_cast<int>(Space::ambient), cloud, {}, 1.3, 500);
     std::set<uint32_t> live;
