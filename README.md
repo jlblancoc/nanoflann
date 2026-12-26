@@ -64,20 +64,14 @@ See the release [CHANGELOG](CHANGELOG.rst) for a list of project changes.
   ```bash 
   $ sudo apt install libnanoflann-dev
   ```
-* macOS users can install `nanoflann` with [Homebrew](https://brew.sh) with:
+* macOS and Linux users can install `nanoflann` with [Homebrew](https://brew.sh):
   ```shell
-  $ brew install brewsci/science/nanoflann
-  ```
-  or
-  ```shell
-  $ brew tap brewsci/science
   $ brew install nanoflann
   ```
   MacPorts users can use:
   ```shell
   $ sudo port install nanoflann
   ```
-* Linux users can also install it with [Linuxbrew](https://docs.brew.sh/Homebrew-on-Linux) with: `brew install homebrew/science/nanoflann`
 * [conda-forge](https://anaconda.org/conda-forge/nanoflann) users (Linux, macOS, Windows): `conda install -c conda-forge nanoflann`
 * List of [**stable releases**](https://github.com/jlblancoc/nanoflann/releases). Check out the [CHANGELOG](https://github.com/jlblancoc/nanoflann/blob/master/CHANGELOG.rst)
 
@@ -193,12 +187,18 @@ Refer to the examples below or to the C++ API of [nanoflann::KDTreeSingleIndexAd
       `examples/manifold_se3_incremental_example.cpp`. Opt out with
       `NANOFLANN_NO_MANIFOLDS`.
   * Saves and load the built indices to disk.
-  * GUI based support for benchmarking multiple kd-tree libraries namely nanoflann, flann, fastann and libkdtree.
 
 ### 1.6. What can't *nanoflann* do?
 
-  * Use other distance metrics apart from L1, L2, L-infinity, and the compile-time product
-    manifolds (R^n, SO(2), SO(3), SE(2), SE(3), S^N, tori, and products).
+  * Use distance metrics that cannot be bounded coordinate by coordinate. Besides
+    L1, L2, L-infinity, and the compile-time product manifolds (R^n, SO(2), SO(3),
+    SE(2), SE(3), S^N, tori, and products), a custom metric is possible (see
+    [pointcloud_custom_metric.cpp](https://github.com/jlblancoc/nanoflann/blob/master/examples/pointcloud_custom_metric.cpp)),
+    but its per-coordinate terms (`accum_dist()`) must be non-negative, grow as the
+    coordinates move apart, and never add up to more than the distance itself
+    (`evalMetric()`; for a max-based metric, the largest term must not exceed it).
+    Periodic coordinates (angles) are supported via the manifold metrics only.
+  * Search for the farthest points.
   * Only the C++ interface exists: there is no support for C, MATLAB or Python.
   * There is no automatic algorithm configuration (as described in the original Muja & Lowe's paper).
 
@@ -331,7 +331,7 @@ Although most of the gain comes from the queries (due to the large number of the
 
 ![perf4_time_saved](https://raw.githubusercontent.com/jlblancoc/nanoflann/master/doc/perf4_time_saved.small.png)
 
-These performance tests are only representative of our testing. If you want to repeat them, read the instructions in [perf-tests](https://github.com/jlblancoc/nanoflann/tree/master/perf-tests)
+These performance tests are only representative of our testing. If you want to repeat them, see the [nanoflann-benchmark](https://github.com/MRPT/nanoflann-benchmark) repository.
 
 
 ----

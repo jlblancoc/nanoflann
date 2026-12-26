@@ -777,6 +777,24 @@ void load_value(std::istream& stream, std::vector<T, A>& value)
 /** @} */
 
 /** @addtogroup metric_grp Metric (distance) classes
+ *
+ * A custom metric (see examples/pointcloud_custom_metric.cpp) provides:
+ *  - `evalMetric(a, b_idx, size)`: the distance between the query \a a and the
+ *    dataset point \a b_idx.
+ *  - `accum_dist(a, b, dim)`: the contribution of one coordinate \a dim, used to
+ *    bound the distance to whole regions of the tree.
+ *
+ * Both must be non-negative, and the search relies on two more properties,
+ * or it prunes regions that hold the true neighbors:
+ *  - For any point, the contributions of its coordinates, summed (or their
+ *    maximum, for an is_max_metric), never exceed its evalMetric().
+ *  - accum_dist(a, b, dim) never decreases as \a b moves away from \a a: the
+ *    search evaluates it at the edge of a region, as a bound for every point
+ *    beyond that edge.
+ *
+ * Hence, the tree cannot search for the farthest points, and periodic
+ * coordinates (angles) need the manifold metrics instead (C++17, see
+ * manifold_grp).
  * @{ */
 
 struct Metric
@@ -2118,9 +2136,10 @@ class KDTreeBaseClass
      * Shared search body of the indices whose nodes live in nodes_ (static and
      * dynamic sub-trees): manifold metrics need the topology-aware search, the
      * Euclidean searchLevel() pruning is not admissible for them.
+     * \return false if the result set stopped the search.
      */
     template <class RESULTSET>
-    void searchFromRoot(
+    bool searchFromRoot(
         RESULTSET& result, const ElementType* vec, const SearchParameters& searchParams) const
     {
         const Derived&     obj = static_cast<const Derived&>(*this);
@@ -2136,12 +2155,12 @@ class KDTreeBaseClass
             // Mutable copy of the root region, carried down the recursion so the
             // pruning bound is computed against full per-coordinate child arcs.
             BoundingBox region(root_bbox_);
-            searchLevelManifold(result, vec, nodes_.data(), dist, dists, region, epsError);
+            return searchLevelManifold(result, vec, nodes_.data(), dist, dists, region, epsError);
         }
         else
 #endif
         {
-            searchLevel(result, vec, nodes_.data(), dist, dists, epsError);
+            return searchLevel(result, vec, nodes_.data(), dist, dists, epsError);
         }
     }
 
@@ -3550,6 +3569,22 @@ class KDTreeSingleIndexDynamicAdaptor_
         return result.full();
     }
 
+    /** Like findNeighbors(), but without sorting the results, and returning
+     *  false if the result set stopped the search (its addPoint() returned
+     *  false), so KDTreeSingleIndexDynamicAdaptor does not search the next
+     *  sub-trees either. */
+    template <typename RESULTSET>
+    bool searchUnsorted(
+        RESULTSET& result, const ElementType* vec, const SearchParameters& searchParams) const
+    {
+        assert(vec);
+        if (this->size(*this) == 0 || Base::nodes_.empty())
+        {
+            return true;
+        }
+        return this->searchFromRoot(result, vec, searchParams);
+    }
+
     /**
      * Find the "num_closest" nearest neighbors to the \a query_point[0:dim-1].
      * Their indices are stored inside the result object. \sa radiusSearch,
@@ -3851,18 +3886,69 @@ class KDTreeSingleIndexDynamicAdaptor
     {
         // The result set is shared (accumulated) across all sub-trees, so a
         // radius search must be sorted only once, at the very end, rather than
-        // re-sorting the cumulative vector inside each sub-tree's findNeighbors.
-        SearchParameters unsortedParams = searchParams;
-        unsortedParams.sorted           = false;
+        // re-sorting the cumulative vector inside each sub-tree.
         for (size_t i = 0; i < treeCount_; i++)
         {
-            index_[i].findNeighbors(result, &vec[0], unsortedParams);
+            if (!index_[i].searchUnsorted(result, &vec[0], searchParams))
+            {
+                break;
+            }
         }
         if (searchParams.sorted)
         {
             result.sort();
         }
         return result.full();
+    }
+
+    /** Find the \a num_closest nearest neighbors to \a query_point, as in
+     *  KDTreeSingleIndexAdaptor::knnSearch().
+     *  \return The number of valid entries written to the output arrays. */
+    NANOFLANN_NODISCARD Size knnSearch(
+        const ElementType* query_point, const Size num_closest, IndexType* out_indices,
+        DistanceType* out_distances, const SearchParameters& searchParams = {}) const
+    {
+        nanoflann::KNNResultSet<DistanceType, IndexType> resultSet(num_closest);
+        resultSet.init(out_indices, out_distances);
+        findNeighbors(resultSet, query_point, searchParams);
+        return resultSet.size();
+    }
+
+    /** Find the \a num_closest nearest neighbors to \a query_point that are also
+     *  within \a radius, as in KDTreeSingleIndexAdaptor::rknnSearch().
+     *  \return The number of valid entries written to the output arrays. */
+    NANOFLANN_NODISCARD Size rknnSearch(
+        const ElementType* query_point, const Size num_closest, IndexType* out_indices,
+        DistanceType* out_distances, const DistanceType& radius) const
+    {
+        nanoflann::RKNNResultSet<DistanceType, IndexType> resultSet(num_closest, radius);
+        resultSet.init(out_indices, out_distances);
+        findNeighbors(resultSet, query_point);
+        return resultSet.size();
+    }
+
+    /** Find all the points within \a radius of \a query_point, as in
+     *  KDTreeSingleIndexAdaptor::radiusSearch(). Previous contents of
+     *  \a IndicesDists are cleared.
+     *  \return The number of points found. */
+    NANOFLANN_NODISCARD Size radiusSearch(
+        const ElementType* query_point, const DistanceType& radius,
+        std::vector<ResultItem<IndexType, DistanceType>>& IndicesDists,
+        const SearchParameters&                           searchParams = {}) const
+    {
+        RadiusResultSet<DistanceType, IndexType> resultSet(radius, IndicesDists);
+        return radiusSearchCustomCallback(query_point, resultSet, searchParams);
+    }
+
+    /** Just like radiusSearch() but with a custom callback class for each point
+     *  found within the radius. See RadiusResultSet for a starting point. */
+    template <class SEARCH_CALLBACK>
+    NANOFLANN_NODISCARD Size radiusSearchCustomCallback(
+        const ElementType* query_point, SEARCH_CALLBACK& resultSet,
+        const SearchParameters& searchParams = {}) const
+    {
+        findNeighbors(resultSet, query_point, searchParams);
+        return resultSet.size();
     }
 };
 
