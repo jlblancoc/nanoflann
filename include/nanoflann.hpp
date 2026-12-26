@@ -811,9 +811,28 @@ struct L1_Adaptor
     {
         DistanceType result  = DistanceType();
         const size_t multof4 = (size >> 2) << 2;  // largest multiple of 4
-        size_t       d;
+        size_t       d       = 0;
 
-        for (d = 0; d < multof4; d += 4)
+        static constexpr size_t kStripe = (sizeof(DistanceType) <= 4) ? 16 : 8;
+        if (size >= kStripe * 2)
+        {
+            DistanceType acc[kStripe] = {};
+            const size_t multofS      = (size / kStripe) * kStripe;
+            for (; d < multofS; d += kStripe)
+            {
+                for (size_t k = 0; k < kStripe; ++k)
+                {
+                    acc[k] += std::abs(detail::diff_as<DistanceType>(
+                        a[d + k], data_source.kdtree_get_pt(b_idx, d + k)));
+                }
+            }
+            for (size_t k = 0; k < kStripe; k += 4)
+            {
+                result += (acc[k + 0] + acc[k + 1]) + (acc[k + 2] + acc[k + 3]);
+            }
+        }
+
+        for (; d < multof4; d += 4)
         {
             const DistanceType diff0 = std::abs(
                 detail::diff_as<DistanceType>(a[d + 0], data_source.kdtree_get_pt(b_idx, d + 0)));
@@ -883,9 +902,29 @@ struct L2_Adaptor
     {
         DistanceType result  = DistanceType();
         const size_t multof4 = (size >> 2) << 2;  // largest multiple of 4
-        size_t       d;
+        size_t       d       = 0;
 
-        for (d = 0; d < multof4; d += 4)
+        static constexpr size_t kStripe = (sizeof(DistanceType) <= 4) ? 16 : 8;
+        if (size >= kStripe * 2)
+        {
+            DistanceType acc[kStripe] = {};
+            const size_t multofS      = (size / kStripe) * kStripe;
+            for (; d < multofS; d += kStripe)
+            {
+                for (size_t k = 0; k < kStripe; ++k)
+                {
+                    const DistanceType diff = detail::diff_as<DistanceType>(
+                        a[d + k], data_source.kdtree_get_pt(b_idx, d + k));
+                    acc[k] += diff * diff;
+                }
+            }
+            for (size_t k = 0; k < kStripe; k += 4)
+            {
+                result += (acc[k + 0] + acc[k + 1]) + (acc[k + 2] + acc[k + 3]);
+            }
+        }
+
+        for (; d < multof4; d += 4)
         {
             const DistanceType diff0 =
                 detail::diff_as<DistanceType>(a[d + 0], data_source.kdtree_get_pt(b_idx, d + 0));
