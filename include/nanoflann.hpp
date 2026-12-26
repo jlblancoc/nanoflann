@@ -4120,9 +4120,10 @@ class KDTreeSingleIndexIncrementalAdaptor
         if (idx >= nodeOfPoint_.size()) return;
         INode* n = nodeOfPoint_[idx];
         if (!n || n->deleted) return;
-        // A point can also be logically dead via a treeDeleted ancestor (a
-        // lazily-killed box region). Detect that and treat it as already gone.
-        for (INode* p = n->parent; p; p = p->parent)
+        // A point can also be logically dead because its own node, or an
+        // ancestor, is treeDeleted (a lazily-killed box region). Detect that and
+        // treat it as already gone.
+        for (INode* p = n; p; p = p->parent)
             if (p->treeDeleted) return;
 
         n->deleted = true;
