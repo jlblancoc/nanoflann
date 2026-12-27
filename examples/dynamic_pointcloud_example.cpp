@@ -59,7 +59,7 @@ void kdtree_demo(const size_t N)
     const size_t chunk_size = 100;
     for (size_t i = 0; i < N; i = i + chunk_size)
     {
-        size_t end = std::min<size_t>(i + chunk_size, N - 1);
+        size_t end = std::min<size_t>(i + chunk_size, N) - 1;
         // Inserts all points from [i, end]
         index.addPoints(static_cast<uint32_t>(i), static_cast<uint32_t>(end));
     }
