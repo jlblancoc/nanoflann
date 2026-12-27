@@ -624,7 +624,8 @@ void run_dynamic_bruteforce_check(const size_t nPoints, const size_t nQueries, c
     using index_t  = nanoflann::KDTreeSingleIndexDynamicAdaptor<metric_t, ManifoldCloud<T>, Dim>;
 
     // Start empty and insert in chunks, so the sub-trees get merged and rebuilt
-    // several times, then remove every 7th point.
+    // several times, then remove every 7th point. Half of the queries run with
+    // them removed, and the other half after recycling their slots.
     ManifoldCloud<T>  cloud;
     index_t           index(Space::ambient, cloud, {10});
     std::vector<bool> removed(nPoints, false);
@@ -643,6 +644,16 @@ void run_dynamic_bruteforce_check(const size_t nPoints, const size_t nQueries, c
 
     for (size_t q = 0; q < nQueries; ++q)
     {
+        if (q == nQueries / 2)
+        {
+            // Recycle the removed slots for points somewhere else.
+            for (size_t i = 0; i < nPoints; i += 7)
+            {
+                cloud.pts[i] = random_point<Space, T>(rng);
+                index.addPoints(static_cast<uint32_t>(i), static_cast<uint32_t>(i));
+                removed[i] = false;
+            }
+        }
         const std::vector<T> query = random_point<Space, T>(rng);
 
         std::vector<uint32_t>                nn_idx(kNN);

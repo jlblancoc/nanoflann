@@ -244,6 +244,291 @@ TEST(kdtree, dynamic_readd_no_duplicates)
     EXPECT_EQ(unique_indices.size(), N);
 }
 
+namespace
+{
+using dyn_cloud_t = PointCloud<double>;
+using dyn_index_t =
+    KDTreeSingleIndexDynamicAdaptor<L2_Simple_Adaptor<double, dyn_cloud_t>, dyn_cloud_t, 3>;
+
+dyn_cloud_t::Point random_dyn_point(std::mt19937& rng)
+{
+    std::uniform_real_distribution<double> coord(-10.0, 10.0);
+    dyn_cloud_t::Point                     p;
+    p.x = coord(rng);
+    p.y = coord(rng);
+    p.z = coord(rng);
+    return p;
+}
+
+// Number of entries physically stored across all the sub-trees.
+size_t stored_entries(const dyn_index_t& index)
+{
+    size_t total = 0;
+    for (const auto& subtree : index.getAllIndices())
+    {
+        total += subtree.vAcc_.size();
+    }
+    return total;
+}
+
+// Checks kNN and radius searches against brute force over the live points.
+void check_dynamic_vs_bruteforce(
+    const dyn_cloud_t& cloud, const dyn_index_t& index, const std::set<uint32_t>& live,
+    const double* query)
+{
+    const L2_Simple_Adaptor<double, dyn_cloud_t> metric(cloud);
+
+    std::vector<std::pair<double, uint32_t>> expected;
+    for (const uint32_t i : live)
+    {
+        expected.emplace_back(metric.evalMetric(query, i, 3), i);
+    }
+    std::sort(expected.begin(), expected.end());
+
+    const size_t                   k = 5;
+    std::vector<uint32_t>          idx(k);
+    std::vector<double>            dist(k);
+    KNNResultSet<double, uint32_t> knn(k);
+    knn.init(idx.data(), dist.data());
+    index.findNeighbors(knn, query);
+    ASSERT_EQ(knn.size(), std::min(k, expected.size()));
+    for (size_t i = 0; i < knn.size(); i++)
+    {
+        EXPECT_EQ(dist[i], expected[i].first);
+        EXPECT_EQ(live.count(idx[i]), 1u);
+    }
+
+    // Each point within the radius must be found, and only once.
+    const double                              radius = expected[expected.size() / 3].first;
+    std::vector<ResultItem<uint32_t, double>> matches;
+    RadiusResultSet<double, uint32_t>         within(radius, matches);
+    index.findNeighbors(within, query);
+    std::vector<uint32_t> found;
+    for (const auto& m : matches)
+    {
+        found.push_back(m.first);
+    }
+    std::vector<uint32_t> expected_found;
+    for (const auto& e : expected)
+    {
+        if (e.first < radius)
+        {
+            expected_found.push_back(e.second);
+        }
+    }
+    std::sort(found.begin(), found.end());
+    std::sort(expected_found.begin(), expected_found.end());
+    EXPECT_EQ(found, expected_found);
+}
+}  // namespace
+
+// A slot can be recycled for another point: remove it, overwrite its
+// coordinates, and add it again. The sub-tree that holds it was split for the
+// old coordinates, so it must not be reused as is.
+TEST(kdtree, dynamic_readd_moved_point)
+{
+    for (const bool overwrite_before_removing : {false, true})
+    {
+        dyn_cloud_t cloud;
+        cloud.pts = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}};
+        dyn_index_t index(3, cloud, KDTreeSingleIndexAdaptorParams(1 /* max leaf */));
+
+        if (overwrite_before_removing)
+        {
+            cloud.pts[0].x = 40.0;
+            index.removePoint(0);
+        }
+        else
+        {
+            index.removePoint(0);
+            cloud.pts[0].x = 40.0;
+        }
+        index.addPoints(0, 0);
+
+        const double                   query[3] = {40.0, 0.0, 0.0};
+        uint32_t                       idx      = 0;
+        double                         dist     = 0;
+        KNNResultSet<double, uint32_t> knn(1);
+        knn.init(&idx, &dist);
+        ASSERT_TRUE(index.findNeighbors(knn, query));
+        EXPECT_EQ(idx, 0u);
+        EXPECT_EQ(dist, 0.0);
+        EXPECT_EQ(stored_entries(index), 2u);
+    }
+}
+
+// Recycles slots at random, also while the sub-trees holding the removed points
+// are merged and rebuilt with whatever coordinates the free slots have then.
+TEST(kdtree, dynamic_recycled_slots_vs_bruteforce)
+{
+    for (const size_t leaf_size : {1, 4, 10})
+    {
+        std::mt19937       rng(static_cast<unsigned int>(leaf_size));
+        dyn_cloud_t        cloud;
+        dyn_index_t        index(3, cloud, KDTreeSingleIndexAdaptorParams(leaf_size));
+        std::set<uint32_t> live;
+
+        const auto grow = [&](const size_t count)
+        {
+            const uint32_t first = static_cast<uint32_t>(cloud.pts.size());
+            for (size_t i = 0; i < count; i++)
+            {
+                live.insert(static_cast<uint32_t>(cloud.pts.size()));
+                cloud.pts.push_back(random_dyn_point(rng));
+            }
+            index.addPoints(first, static_cast<uint32_t>(cloud.pts.size() - 1));
+        };
+        const auto check = [&]()
+        {
+            const dyn_cloud_t::Point p        = random_dyn_point(rng);
+            const double             query[3] = {p.x, p.y, p.z};
+            check_dynamic_vs_bruteforce(cloud, index, live, query);
+        };
+
+        grow(100);
+        for (int iteration = 0; iteration < 150; iteration++)
+        {
+            const uint32_t first = static_cast<uint32_t>(rng() % cloud.pts.size());
+            const uint32_t last  = std::min(first + 3, static_cast<uint32_t>(cloud.pts.size() - 1));
+            const auto     overwrite = [&]()
+            {
+                for (uint32_t i = first; i <= last; i++)
+                {
+                    cloud.pts[i] = random_dyn_point(rng);
+                }
+            };
+
+            for (uint32_t i = first; i <= last; i++)
+            {
+                index.removePoint(i);
+                live.erase(i);
+            }
+            overwrite();
+            if (iteration % 3 == 0)
+            {
+                grow(1 + rng() % 5);
+                overwrite();
+            }
+            check();
+
+            index.addPoints(first, last);
+            for (uint32_t i = first; i <= last; i++)
+            {
+                live.insert(i);
+            }
+            check();
+            ASSERT_EQ(stored_entries(index), cloud.pts.size());
+        }
+    }
+}
+
+// Adding an index that is already active must not store it twice, and must
+// refresh its position if the point moved.
+TEST(kdtree, dynamic_add_active_point)
+{
+    std::mt19937       rng(1);
+    dyn_cloud_t        cloud;
+    dyn_index_t        index(3, cloud, KDTreeSingleIndexAdaptorParams(4));
+    std::set<uint32_t> live;
+    for (uint32_t i = 0; i < 101; i++)
+    {
+        cloud.pts.push_back(random_dyn_point(rng));
+        live.insert(i);
+    }
+    // Consecutive chunks share one index.
+    for (uint32_t i = 0; i < 100; i += 10)
+    {
+        index.addPoints(i, i + 10);
+    }
+    EXPECT_EQ(stored_entries(index), cloud.pts.size());
+
+    const double query[3] = {1.0, 2.0, 3.0};
+    check_dynamic_vs_bruteforce(cloud, index, live, query);
+
+    // Points on a chunk boundary can be removed and recycled as any other.
+    for (uint32_t i = 10; i < 100; i += 10)
+    {
+        index.removePoint(i);
+        live.erase(i);
+    }
+    check_dynamic_vs_bruteforce(cloud, index, live, query);
+    for (uint32_t i = 10; i < 100; i += 10)
+    {
+        cloud.pts[i] = random_dyn_point(rng);
+        index.addPoints(i, i);
+        live.insert(i);
+        check_dynamic_vs_bruteforce(cloud, index, live, query);
+    }
+
+    for (uint32_t i = 0; i < 101; i++)
+    {
+        cloud.pts[i] = random_dyn_point(rng);
+    }
+    index.addPoints(0, 100);
+    check_dynamic_vs_bruteforce(cloud, index, live, query);
+    EXPECT_EQ(stored_entries(index), cloud.pts.size());
+}
+
+// Points can be added in any order, not only from index 0 onward.
+TEST(kdtree, dynamic_add_points_in_any_order)
+{
+    std::mt19937 rng(1);
+    dyn_cloud_t  cloud;
+    dyn_index_t  index(3, cloud, KDTreeSingleIndexAdaptorParams(4));
+    for (size_t i = 0; i < 60; i++)
+    {
+        cloud.pts.push_back(random_dyn_point(rng));
+    }
+    const double       query[3] = {1.0, 2.0, 3.0};
+    std::set<uint32_t> live;
+    for (const uint32_t first : {40, 0, 20})
+    {
+        index.addPoints(first, first + 19);
+        for (uint32_t i = first; i < first + 20; i++)
+        {
+            live.insert(i);
+        }
+        check_dynamic_vs_bruteforce(cloud, index, live, query);
+
+        index.removePoint(first + 5);
+        live.erase(first + 5);
+        check_dynamic_vs_bruteforce(cloud, index, live, query);
+    }
+    // Removing an index out of the dataset does nothing.
+    index.removePoint(1000);
+    check_dynamic_vs_bruteforce(cloud, index, live, query);
+}
+
+// A point that did not move is well placed, also if it lies on a split plane, so
+// adding it again does not rebuild its sub-tree.
+TEST(kdtree, dynamic_well_placed_points)
+{
+    std::mt19937 rng(1);
+    dyn_cloud_t  cloud;
+    for (size_t i = 0; i < 500; i++)
+    {
+        const double x = static_cast<double>(rng() % 4);
+        const double y = static_cast<double>(rng() % 4);
+        const double z = static_cast<double>(rng() % 4);
+        cloud.pts.push_back({x, y, z});
+    }
+    const dyn_index_t index(3, cloud, KDTreeSingleIndexAdaptorParams(2));
+    for (const auto& subtree : index.getAllIndices())
+    {
+        for (const uint32_t i : subtree.vAcc_)
+        {
+            EXPECT_TRUE(subtree.isWellPlaced(i));
+        }
+    }
+
+    // Out of the bounding box of its tree:
+    const auto& largest = index.getAllIndices()[8];
+    ASSERT_EQ(largest.vAcc_.size(), 256u);
+    const uint32_t moved = largest.vAcc_[0];
+    cloud.pts[moved].y   = 5.0;
+    EXPECT_FALSE(largest.isWellPlaced(moved));
+}
+
 // Regression test: saveIndex/loadIndex for an empty dataset.
 // saveIndex conditionally skips save_tree when root_node_==nullptr, but
 // loadIndex used to call load_tree unconditionally, reading past EOF on the
