@@ -571,6 +571,15 @@ inline bool acceptsCandidate(D dist, RESULTSET& result)
                                                      : dist < result.worstDist();
 }
 
+template <typename D, typename... Args>
+inline bool acceptsCandidate(D dist, KNNResultSet<Args...>& result)
+{
+    // An unfilled kNN buffer uses the largest representable distance as a
+    // sentinel, not as an exclusive radius. A point at that distance is valid.
+    return (!result.full() || usesFirstMatch(result)) ? dist <= result.worstDist()
+                                                      : dist < result.worstDist();
+}
+
 /** Factor that multiplies a subtree bound before it is compared with
  *  worstDist(): 1 + eps, lowered by a few ulps per coordinate for
  *  floating-point types. The bound and the point metric sum the same terms in
