@@ -3859,7 +3859,9 @@ class KDTreeSingleIndexDynamicAdaptor
      *  becomes active with its current coordinates. If the point did not move,
      *  this only takes a descent of the sub-tree that holds it (longer if it has
      *  many equal points). Otherwise, that sub-tree is rebuilt, at most once per
-     *  call, so prefer adding contiguous ranges of moved points at once. */
+     *  call, so prefer adding contiguous ranges of moved points at once.
+     *
+     *  If this throws, searches may miss points until the next successful call. */
     void addPoints(IndexType start, IndexType end)
     {
         if (end < start)
@@ -3898,7 +3900,11 @@ class KDTreeSingleIndexDynamicAdaptor
                 continue;
             }
 
-            const int pos  = First0Bit(pointCount_);
+            // This sub-tree is empty, and gets the new point plus those of all the
+            // smaller ones. Reserving first ensures that the merge cannot fail
+            // halfway.
+            const int pos = First0Bit(pointCount_);
+            index_[pos].vAcc_.reserve(static_cast<size_t>(1) << pos);
             lastToRebuild_ = std::max(pos, lastToRebuild_);
 
             for (int i = 0; i < pos; i++)
