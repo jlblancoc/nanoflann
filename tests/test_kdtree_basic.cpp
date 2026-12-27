@@ -204,6 +204,45 @@ TEST(kdtree, L2_concurrent_build_vs_L2)
 }
 #endif  // NANOFLANN_NO_THREADS
 
+namespace
+{
+template <typename INDEX>
+void check_each_point_is_found(const PointCloud<double>& cloud)
+{
+    const INDEX index(3, cloud, KDTreeSingleIndexAdaptorParams(4 /* max leaf */));
+    for (size_t i = 0; i < cloud.pts.size(); i++)
+    {
+        const double                  query[3] = {cloud.pts[i].x, cloud.pts[i].y, cloud.pts[i].z};
+        uint8_t                       idx      = 0;
+        double                        dist     = -1.0;
+        KNNResultSet<double, uint8_t> knn(1);
+        knn.init(&idx, &dist);
+        index.findNeighbors(knn, query);
+        EXPECT_EQ(static_cast<size_t>(idx), i);
+        EXPECT_EQ(dist, 0.0);
+    }
+}
+}  // namespace
+
+// As many points as different values the index type has.
+TEST(kdtree, all_values_of_index_type)
+{
+    PointCloud<double> cloud;
+    for (int i = 0; i < 256; i++)
+    {
+        PointCloud<double>::Point pt;
+        pt.x = i % 7;
+        pt.y = i;
+        pt.z = i % 5;
+        cloud.pts.push_back(pt);
+    }
+    using metric_t = L2_Simple_Adaptor<double, PointCloud<double>, double, uint8_t>;
+    check_each_point_is_found<KDTreeSingleIndexAdaptor<metric_t, PointCloud<double>, 3, uint8_t>>(
+        cloud);
+    check_each_point_is_found<
+        KDTreeSingleIndexDynamicAdaptor<metric_t, PointCloud<double>, 3, uint8_t>>(cloud);
+}
+
 TEST(kdtree, same_points)
 {
     using num_t         = double;

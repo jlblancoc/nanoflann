@@ -3354,7 +3354,11 @@ class KDTreeSingleIndexAdaptor
         // Create a permutable array of indices to the input vectors.
         Base::size_ = dataset_.kdtree_get_point_count();
         if (Base::vAcc_.size() != Base::size_) Base::vAcc_.resize(Base::size_);
-        for (IndexType i = 0; i < static_cast<IndexType>(Base::size_); i++) Base::vAcc_[i] = i;
+        // Not with an IndexType counter: it overflows if all its values are used.
+        for (Size i = 0; i < Base::size_; i++)
+        {
+            Base::vAcc_[i] = static_cast<IndexType>(i);
+        }
     }
 
     bool contains(const BoundingBox& bbox, IndexType idx) const
@@ -3876,8 +3880,11 @@ class KDTreeSingleIndexDynamicAdaptor
         }
 
         std::vector<Size> leaves_visited;  // per sub-tree, see isWellPlaced()
-        for (IndexType idx = start; idx <= end; idx++)
+        // Not with an IndexType counter: it overflows if end is its maximum value.
+        for (size_t n = static_cast<size_t>(start); n <= static_cast<size_t>(end); n++)
         {
+            const IndexType idx = static_cast<IndexType>(n);
+
             // If this index was previously removed, its point is still
             // physically present in its sub-tree (removal is lazy and never
             // deletes from vAcc_). Just clear the "removed" mark and restore its

@@ -381,6 +381,7 @@ void check_dynamic_vs_bruteforce(
     {
         EXPECT_EQ(dist[i], expected[i].first);
         EXPECT_EQ(live.count(idx[i]), 1u);
+        EXPECT_EQ(metric.evalMetric(query, idx[i], 3), dist[i]);
     }
 
     // Each point within the radius must be found, and only once.
