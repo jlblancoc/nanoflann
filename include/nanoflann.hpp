@@ -3516,8 +3516,13 @@ class KDTreeSingleIndexDynamicAdaptor_
     /** Returns true if the tree, as built, is valid for the current coordinates
      *  of its point \a idx: they are within the bounding box and on the right
      *  side of all the split planes above its leaf. Otherwise, the point moved
-     *  after buildIndex() and searches may miss it. */
-    NANOFLANN_NODISCARD bool isWellPlaced(const IndexType idx) const
+     *  after buildIndex() and searches may miss it.
+     *
+     *  Any leaf may hold a point that lies on the split planes, so checking many
+     *  equal points could cost more than rebuilding the tree. \a leaves_visited
+     *  accumulates the work of successive calls: once it is too much for the size
+     *  of this tree, this returns false without completing the check. */
+    NANOFLANN_NODISCARD bool isWellPlaced(const IndexType idx, Size& leaves_visited) const
     {
         if (Base::nodes_.empty())
         {
@@ -3532,7 +3537,7 @@ class KDTreeSingleIndexDynamicAdaptor_
                 return false;
             }
         }
-        return leadsToPoint(Base::nodes_.data(), idx);
+        return leadsToPoint(Base::nodes_.data(), idx, leaves_visited);
     }
 
     /** \name Query methods
@@ -3658,11 +3663,17 @@ class KDTreeSingleIndexDynamicAdaptor_
 
    private:
     /** Whether descending from \a node with the current coordinates of the point
-     *  \a idx reaches the leaf that holds it. */
-    bool leadsToPoint(const typename Base::NodeConstPtr node, const IndexType idx) const
+     *  \a idx reaches the leaf that holds it. See isWellPlaced(). */
+    bool leadsToPoint(
+        const typename Base::NodeConstPtr node, const IndexType idx, Size& leaves_visited) const
     {
         if (node->isLeaf())
         {
+            // A single point never reaches this limit.
+            if (++leaves_visited > 2 * Base::size_)
+            {
+                return false;
+            }
             const IndexType* first = Base::vAcc_.data() + node->node_type.lr.left;
             const IndexType* last  = Base::vAcc_.data() + node->node_type.lr.right;
             return std::find(first, last, idx) != last;
@@ -3671,8 +3682,8 @@ class KDTreeSingleIndexDynamicAdaptor_
         const auto&        sub = node->node_type.sub;
         const DistanceType val =
             static_cast<DistanceType>(this->dataset_get(*this, idx, sub.divfeat));
-        return (val <= sub.divlow && leadsToPoint(node + 1, idx)) ||
-               (val >= sub.divhigh && leadsToPoint(node + node->child2, idx));
+        return (val <= sub.divlow && leadsToPoint(node + 1, idx, leaves_visited)) ||
+               (val >= sub.divhigh && leadsToPoint(node + node->child2, idx, leaves_visited));
     }
 };
 
@@ -3805,17 +3816,24 @@ class KDTreeSingleIndexDynamicAdaptor
     /** Add points to the set, Inserts all points from [start, end].
      *
      *  An index that was added before, removed or not, is never stored twice: it
-     *  becomes active with its current coordinates. This is cheap if the point did
-     *  not move; otherwise, the sub-tree that holds it is rebuilt (at most once
-     *  per call, so prefer adding moved points in batches). */
+     *  becomes active with its current coordinates. If the point did not move,
+     *  this only takes a descent of the sub-tree that holds it (longer if it has
+     *  many equal points). Otherwise, that sub-tree is rebuilt, at most once per
+     *  call, so prefer adding contiguous ranges of moved points at once. */
     void addPoints(IndexType start, IndexType end)
     {
+        if (end < start)
+        {
+            return;
+        }
         if (treeIndex_.size() <= static_cast<size_t>(end))
         {
             treeIndex_.resize(static_cast<size_t>(end) + 1, -1);
         }
 
-        int maxIndex = 0;
+        int  maxIndex       = 0;  // all the sub-trees up to this one are rebuilt
+        int  lastIndex      = 0;  // last sub-tree to rebuild
+        Size leaves_visited = 0;
         for (IndexType idx = start; idx <= end; idx++)
         {
             // If this index was previously removed, its point is still
@@ -3834,10 +3852,12 @@ class KDTreeSingleIndexDynamicAdaptor
                 // The point may have moved since its sub-tree was built. Dropping
                 // the nodes marks the sub-tree to be rebuilt below, as those up
                 // to maxIndex always are.
-                index_container_t& tree = index_[treeIndex_[idx]];
-                if (treeIndex_[idx] > maxIndex && !tree.isWellPlaced(idx))
+                const int          pos  = treeIndex_[idx];
+                index_container_t& tree = index_[pos];
+                if (pos > maxIndex && !tree.isWellPlaced(idx, leaves_visited))
                 {
                     tree.nodes_.clear();
+                    lastIndex = std::max(pos, lastIndex);
                 }
                 continue;
             }
@@ -3863,7 +3883,8 @@ class KDTreeSingleIndexDynamicAdaptor
             pointCount_++;
         }
 
-        for (int i = 0; i < static_cast<int>(treeCount_); ++i)
+        lastIndex = std::max(maxIndex, lastIndex);
+        for (int i = 0; i <= lastIndex; ++i)
         {
             // Sub-trees merged into a larger one release their memory; the others
             // are rebuilt in place.
@@ -3878,7 +3899,10 @@ class KDTreeSingleIndexDynamicAdaptor
         }
     }
 
-    /** Remove a point from the set (Lazy Deletion) */
+    /** Remove a point from the set (Lazy Deletion).
+     *
+     *  Its slot in the dataset can be overwritten, but always with finite
+     *  coordinates: they are still read if its sub-tree is rebuilt. */
     void removePoint(size_t idx)
     {
         if (idx >= treeIndex_.size() || treeIndex_[idx] == -1)

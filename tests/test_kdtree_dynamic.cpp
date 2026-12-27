@@ -28,6 +28,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *************************************************************************/
 
+#include <array>
 #include <sstream>
 
 #include "test_helpers.h"
@@ -357,6 +358,22 @@ TEST(kdtree, dynamic_readd_moved_point)
     }
 }
 
+// The point moves out of the bounding box of its sub-tree, but stays on the same
+// side of all the split planes.
+TEST(kdtree, dynamic_readd_point_moved_out_of_bbox)
+{
+    dyn_cloud_t cloud;
+    cloud.pts = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 10.0, 0.0}, {1.0, 10.0, 0.0}};
+    dyn_index_t index(3, cloud, KDTreeSingleIndexAdaptorParams(1 /* max leaf */));
+
+    index.removePoint(3);
+    cloud.pts[3].x = 100.0;
+    index.addPoints(3, 3);
+
+    const double query[3] = {100.0, 4.9, 0.0};
+    check_dynamic_vs_bruteforce(cloud, index, {0, 1, 2, 3}, query);
+}
+
 // Recycles slots at random, also while the sub-trees holding the removed points
 // are merged and rebuilt with whatever coordinates the free slots have then.
 TEST(kdtree, dynamic_recycled_slots_vs_bruteforce)
@@ -517,16 +534,115 @@ TEST(kdtree, dynamic_well_placed_points)
     {
         for (const uint32_t i : subtree.vAcc_)
         {
-            EXPECT_TRUE(subtree.isWellPlaced(i));
+            size_t leaves_visited = 0;
+            EXPECT_TRUE(subtree.isWellPlaced(i, leaves_visited));
         }
     }
 
     // Out of the bounding box of its tree:
     const auto& largest = index.getAllIndices()[8];
     ASSERT_EQ(largest.vAcc_.size(), 256u);
-    const uint32_t moved = largest.vAcc_[0];
-    cloud.pts[moved].y   = 5.0;
-    EXPECT_FALSE(largest.isWellPlaced(moved));
+    const uint32_t moved  = largest.vAcc_[0];
+    cloud.pts[moved].y    = 5.0;
+    size_t leaves_visited = 0;
+    EXPECT_FALSE(largest.isWellPlaced(moved, leaves_visited));
+}
+
+namespace
+{
+// Counts how many coordinates the index reads.
+struct CountingCloud
+{
+    std::vector<std::array<double, 2>> pts;
+    mutable size_t                     reads = 0;
+
+    size_t kdtree_get_point_count() const { return pts.size(); }
+    double kdtree_get_pt(const size_t idx, const size_t dim) const
+    {
+        reads++;
+        return pts[idx][dim];
+    }
+    template <class BBOX>
+    bool kdtree_get_bbox(BBOX&) const
+    {
+        return false;
+    }
+};
+}  // namespace
+
+// Adding again a point that did not move must not rebuild its sub-tree.
+TEST(kdtree, dynamic_readd_unmoved_point_is_cheap)
+{
+    std::mt19937                           rng(1);
+    std::uniform_real_distribution<double> coord(-10.0, 10.0);
+    CountingCloud                          cloud;
+    for (size_t i = 0; i < (1 << 12); i++)
+    {
+        const double x = coord(rng);
+        const double y = coord(rng);
+        cloud.pts.push_back({{x, y}});
+    }
+    using index_t =
+        KDTreeSingleIndexDynamicAdaptor<L2_Simple_Adaptor<double, CountingCloud>, CountingCloud, 2>;
+    index_t index(2, cloud, KDTreeSingleIndexAdaptorParams(10));
+
+    cloud.reads = 0;
+    for (uint32_t i = 0; i < 100; i++)
+    {
+        index.removePoint(i);
+        index.addPoints(i, i);
+    }
+    // On average, less reads per point than a small fraction of the tree.
+    EXPECT_LT(cloud.reads, 100 * cloud.pts.size() / 50);
+}
+
+// Equal points may be in any leaf. Adding many of them again must not search the
+// whole tree for each one.
+TEST(kdtree, dynamic_readd_equal_points)
+{
+    CountingCloud cloud;
+    cloud.pts.assign(1 << 12, {{1.0, 2.0}});
+    const uint32_t last = static_cast<uint32_t>(cloud.pts.size() - 1);
+
+    using index_t =
+        KDTreeSingleIndexDynamicAdaptor<L2_Simple_Adaptor<double, CountingCloud>, CountingCloud, 2>;
+    index_t      index(2, cloud, KDTreeSingleIndexAdaptorParams(1));
+    const size_t build_reads = cloud.reads;
+
+    for (uint32_t i = 0; i <= last; i++)
+    {
+        index.removePoint(i);
+    }
+    cloud.reads = 0;
+    index.addPoints(0, last);
+    EXPECT_LT(cloud.reads, 2 * build_reads);
+
+    const double                              query[2] = {1.0, 2.0};
+    std::vector<ResultItem<uint32_t, double>> matches;
+    RadiusResultSet<double, uint32_t>         within(1.0, matches);
+    index.findNeighbors(within, query);
+    EXPECT_EQ(matches.size(), cloud.pts.size());
+}
+
+TEST(kdtree, dynamic_add_empty_range)
+{
+    dyn_cloud_t cloud;
+    cloud.pts     = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {20.0, 0.0, 0.0}};
+    using index_t = KDTreeSingleIndexDynamicAdaptor<
+        L2_Simple_Adaptor<double, dyn_cloud_t>, dyn_cloud_t, 3, int /* signed index */>;
+    index_t index(3, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    index.addPoints(0, -1);
+    index.addPoints(2, 1);
+    index.removePoint(2);
+
+    const double              query[3] = {19.0, 0.0, 0.0};
+    int                       idx      = -1;
+    double                    dist     = 0;
+    KNNResultSet<double, int> knn(1);
+    knn.init(&idx, &dist);
+    ASSERT_TRUE(index.findNeighbors(knn, query));
+    EXPECT_EQ(idx, 1);
 }
 
 // Regression test: saveIndex/loadIndex for an empty dataset.
