@@ -29,7 +29,9 @@
  *************************************************************************/
 
 #include <array>
+#include <limits>
 #include <sstream>
+#include <stdexcept>
 
 #include "test_helpers.h"
 
@@ -632,16 +634,20 @@ TEST(kdtree, dynamic_well_placed_points)
 
 namespace
 {
-// Counts how many coordinates the index reads.
+// Counts how many coordinates the index reads, and optionally fails to read them.
 struct CountingCloud
 {
     std::vector<std::array<double, 2>> pts;
-    mutable size_t                     reads = 0;
+    mutable size_t                     reads     = 0;
+    size_t                             max_reads = std::numeric_limits<size_t>::max();
 
     size_t kdtree_get_point_count() const { return pts.size(); }
     double kdtree_get_pt(const size_t idx, const size_t dim) const
     {
-        reads++;
+        if (reads++ >= max_reads)
+        {
+            throw std::runtime_error("Cannot read the point");
+        }
         return pts[idx][dim];
     }
     template <class BBOX>
@@ -704,6 +710,107 @@ TEST(kdtree, dynamic_readd_equal_points)
     RadiusResultSet<double, uint32_t>         within(1.0, matches);
     index.findNeighbors(within, query);
     EXPECT_EQ(matches.size(), cloud.pts.size());
+}
+
+// Checking the points of one sub-tree must not cause the rebuild of others.
+TEST(kdtree, dynamic_readd_unmoved_points_of_several_subtrees)
+{
+    std::mt19937                           rng(1);
+    std::uniform_real_distribution<double> coord(-10.0, 10.0);
+    CountingCloud                          cloud;
+    const uint32_t                         large = 1 << 10;  // points in one sub-tree
+    const uint32_t                         small = 1 << 4;  // points in another one
+    for (uint32_t i = 0; i < large + small; i++)
+    {
+        const double x = coord(rng);
+        const double y = coord(rng);
+        cloud.pts.push_back({{x, y}});
+    }
+    using index_t =
+        KDTreeSingleIndexDynamicAdaptor<L2_Simple_Adaptor<double, CountingCloud>, CountingCloud, 2>;
+    index_t index(2, cloud, KDTreeSingleIndexAdaptorParams(1));
+
+    cloud.reads = 0;
+    index.addPoints(0, large - 1);
+    index.addPoints(large, large + small - 1);
+    const size_t separate_reads = cloud.reads;
+
+    cloud.reads = 0;
+    index.addPoints(0, large + small - 1);
+    EXPECT_EQ(cloud.reads, separate_reads);
+}
+
+namespace
+{
+using counting_index_t =
+    KDTreeSingleIndexDynamicAdaptor<L2_Simple_Adaptor<double, CountingCloud>, CountingCloud, 2>;
+
+void check_points_are_found(
+    const CountingCloud& cloud, const counting_index_t& index, const uint32_t first)
+{
+    for (uint32_t i = first; i < cloud.pts.size(); i++)
+    {
+        uint32_t                       idx  = 0;
+        double                         dist = -1.0;
+        KNNResultSet<double, uint32_t> knn(1);
+        knn.init(&idx, &dist);
+        index.findNeighbors(knn, cloud.pts[i].data());
+        EXPECT_EQ(idx, i);
+        EXPECT_EQ(dist, 0.0);
+    }
+}
+}  // namespace
+
+// Adds one point (a new one, or one that moved), failing at each of the reads of
+// the dataset. The next call must recover all the other points, even if it does
+// not involve them, and adding the same point again must work.
+TEST(kdtree, dynamic_add_points_after_failure)
+{
+    for (const bool moved : {false, true})
+    {
+        const uint32_t added    = moved ? 0 : 7;
+        size_t         failures = 0;
+        for (bool failed = true; failed; failures += failed)
+        {
+            SCOPED_TRACE(testing::Message() << "moved=" << moved << " reads=" << failures);
+            CountingCloud cloud;
+            for (int i = 0; i < (moved ? 8 : 7); i++)
+            {
+                cloud.pts.push_back({{10.0 * i, 0.0}});
+            }
+            counting_index_t index(2, cloud, KDTreeSingleIndexAdaptorParams(1));
+            if (moved)
+            {
+                index.removePoint(added);
+                cloud.pts[added] = {{75.0, 0.0}};
+            }
+            else
+            {
+                cloud.pts.push_back({{75.0, 0.0}});
+            }
+
+            cloud.reads     = 0;
+            cloud.max_reads = failures;
+            failed          = false;
+            try
+            {
+                index.addPoints(added, added);
+            }
+            catch (const std::runtime_error&)
+            {
+                failed = true;
+            }
+            cloud.max_reads = std::numeric_limits<size_t>::max();
+
+            cloud.pts.push_back({{200.0, 0.0}});
+            index.addPoints(8, 8);
+            check_points_are_found(cloud, index, moved ? 1 : 0);
+
+            index.addPoints(added, added);
+            check_points_are_found(cloud, index, 0);
+        }
+        EXPECT_GT(failures, 10u);
+    }
 }
 
 TEST(kdtree, dynamic_add_empty_range)

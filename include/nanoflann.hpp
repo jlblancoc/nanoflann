@@ -3771,6 +3771,9 @@ class KDTreeSingleIndexDynamicAdaptor
      * physically holds it (removal is lazy). Used to reactivate the point in
      * place if it is later re-added, instead of inserting a duplicate. */
     std::unordered_map<IndexType, int> removedPoints_;
+    /** Last sub-tree that may need to be rebuilt: those that do have points but no
+     * nodes. It is only nonzero between calls if a rebuild failed. */
+    int lastToRebuild_ = 0;
 
     KDTreeSingleIndexAdaptorParams index_params_;
 
@@ -3868,9 +3871,7 @@ class KDTreeSingleIndexDynamicAdaptor
             treeIndex_.resize(static_cast<size_t>(end) + 1, -1);
         }
 
-        int  maxIndex       = 0;  // all the sub-trees up to this one are rebuilt
-        int  lastIndex      = 0;  // last sub-tree to rebuild
-        Size leaves_visited = 0;
+        std::vector<Size> leaves_visited;  // per sub-tree, see isWellPlaced()
         for (IndexType idx = start; idx <= end; idx++)
         {
             // If this index was previously removed, its point is still
@@ -3878,30 +3879,27 @@ class KDTreeSingleIndexDynamicAdaptor
             // deletes from vAcc_). Just clear the "removed" mark and restore its
             // tree index. Re-inserting it would create a duplicate entry that
             // grows the trees without bound and yields duplicate search results.
-            const auto it = removedPoints_.find(idx);
-            if (it != removedPoints_.end())
+            const auto it     = removedPoints_.find(idx);
+            const int  stored = it != removedPoints_.end() ? it->second : treeIndex_[idx];
+            if (stored != -1)
             {
-                treeIndex_[idx] = it->second;
-                removedPoints_.erase(it);
-            }
-            if (treeIndex_[idx] != -1)
-            {
-                // The point may have moved since its sub-tree was built. Dropping
-                // the nodes marks the sub-tree to be rebuilt below, as those up
-                // to maxIndex always are.
-                const int          pos  = treeIndex_[idx];
-                index_container_t& tree = index_[pos];
-                if (pos > maxIndex && !tree.isWellPlaced(idx, leaves_visited))
+                // The point may have moved since its sub-tree was built.
+                leaves_visited.resize(treeCount_);
+                if (!index_[stored].isWellPlaced(idx, leaves_visited[stored]))
                 {
-                    tree.nodes_.clear();
-                    lastIndex = std::max(pos, lastIndex);
+                    index_[stored].nodes_.clear();
+                    lastToRebuild_ = std::max(stored, lastToRebuild_);
+                }
+                treeIndex_[idx] = stored;
+                if (it != removedPoints_.end())
+                {
+                    removedPoints_.erase(it);
                 }
                 continue;
             }
 
-            const int pos   = First0Bit(pointCount_);
-            maxIndex        = std::max(pos, maxIndex);
-            treeIndex_[idx] = pos;
+            const int pos  = First0Bit(pointCount_);
+            lastToRebuild_ = std::max(pos, lastToRebuild_);
 
             for (int i = 0; i < pos; i++)
             {
@@ -3915,13 +3913,14 @@ class KDTreeSingleIndexDynamicAdaptor
                         removedPoints_[e] = pos;  // keep tombstone's tree index current
                 }
                 index_[i].vAcc_.clear();
+                index_[i].nodes_.clear();
             }
             index_[pos].vAcc_.push_back(idx);
+            treeIndex_[idx] = pos;
             pointCount_++;
         }
 
-        lastIndex = std::max(maxIndex, lastIndex);
-        for (int i = 0; i <= lastIndex; ++i)
+        for (int i = 0; i <= lastToRebuild_; ++i)
         {
             // Sub-trees merged into a larger one release their memory; the others
             // are rebuilt in place.
@@ -3929,11 +3928,12 @@ class KDTreeSingleIndexDynamicAdaptor
             {
                 index_[i].freeIndex(index_[i]);
             }
-            else if (i <= maxIndex || index_[i].nodes_.empty())
+            else if (index_[i].nodes_.empty())
             {
                 index_[i].buildIndex();
             }
         }
+        lastToRebuild_ = 0;
     }
 
     /** Remove a point from the set (Lazy Deletion).
