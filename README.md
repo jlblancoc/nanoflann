@@ -196,7 +196,8 @@ Refer to the examples below or to the C++ API of [nanoflann::KDTreeSingleIndexAd
     [pointcloud_custom_metric.cpp](https://github.com/jlblancoc/nanoflann/blob/master/examples/pointcloud_custom_metric.cpp)),
     but its per-coordinate terms (`accum_dist()`) must be non-negative, grow as the
     coordinates move apart, and never add up to more than the distance itself
-    (`evalMetric()`; for a max-based metric, the largest term must not exceed it).
+    (`evalMetric()`). A max-based metric must also specialize `nanoflann::is_max_metric`
+    to `std::true_type`; then, it is the largest term that must not exceed the distance.
     Periodic coordinates (angles) are supported via the manifold metrics only.
   * Search for the farthest points.
   * Only the C++ interface exists: there is no support for C, MATLAB or Python.

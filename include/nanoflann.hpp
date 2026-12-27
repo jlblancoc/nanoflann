@@ -786,8 +786,9 @@ void load_value(std::istream& stream, std::vector<T, A>& value)
  *
  * Both must be non-negative, and the search relies on two more properties,
  * or it prunes regions that hold the true neighbors:
- *  - For any point, the contributions of its coordinates, summed (or their
- *    maximum, for an is_max_metric), never exceed its evalMetric().
+ *  - For any point, the contributions of its coordinates, summed, never exceed
+ *    its evalMetric(). For a max-based metric, specialize is_max_metric to
+ *    std::true_type, so that their maximum is used instead of their sum.
  *  - accum_dist(a, b, dim) never decreases as \a b moves away from \a a: the
  *    search evaluates it at the edge of a region, as a bound for every point
  *    beyond that edge.
