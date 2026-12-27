@@ -1326,7 +1326,8 @@ struct Manifold_Adaptor
             {
                 case CoordTopology::Linear:
                 {
-                    const DistanceType d = a[i] - data_source.kdtree_get_pt(b_idx, i);
+                    const DistanceType d =
+                        detail::diff_as<DistanceType>(a[i], data_source.kdtree_get_pt(b_idx, i));
                     result += d * d;
                     ++i;
                     break;
