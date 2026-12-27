@@ -2206,8 +2206,8 @@ class KDTreeBaseClass
 
         const Dimension   idx     = node->node_type.sub.divfeat;
         const ElementType val     = vec[idx];
-        const ElementType divlow  = node->node_type.sub.divlow;
-        const ElementType divhigh = node->node_type.sub.divhigh;
+        const ElementType divlow  = static_cast<ElementType>(node->node_type.sub.divlow);
+        const ElementType divhigh = static_cast<ElementType>(node->node_type.sub.divhigh);
 
         const NodeConstPtr child1 = node + 1;
         const NodeConstPtr child2 = node + node->child2;
@@ -3828,6 +3828,8 @@ class KDTreeSingleIndexDynamicAdaptor
      * @param inputData Dataset with the input features. Its lifetime must be
      *  equal or longer than that of the instance of this class.
      * @param params Basically, the maximum leaf node size
+     * @param maximumPointCount Expected maximum number of points. It is not a
+     *  limit: the index grows if more points are added.
      */
     explicit KDTreeSingleIndexDynamicAdaptor(
         const int dimensionality, const DatasetAdaptor& inputData,
@@ -3900,10 +3902,16 @@ class KDTreeSingleIndexDynamicAdaptor
                 continue;
             }
 
+            const int pos = First0Bit(pointCount_);
+            if (static_cast<size_t>(pos) == index_.size())
+            {
+                index_.push_back(index_container_t(dim_, dataset_, treeIndex_, index_params_));
+                treeCount_ = index_.size();
+            }
+
             // This sub-tree is empty, and gets the new point plus those of all the
             // smaller ones. Reserving first ensures that the merge cannot fail
             // halfway.
-            const int pos = First0Bit(pointCount_);
             index_[pos].vAcc_.reserve(static_cast<size_t>(1) << pos);
             lastToRebuild_ = std::max(pos, lastToRebuild_);
 
