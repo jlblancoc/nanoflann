@@ -303,6 +303,33 @@ TEST(manifold, Rn_vs_bruteforce)
     manifold_test::run_bruteforce_check<nanoflann::Rn<3>, double>(3000, 500, 5);
     manifold_test::run_bruteforce_check<nanoflann::Rn<7>, float>(3000, 500, 5);
 }
+
+TEST(manifold, Rn_unsigned_coordinates)
+{
+    using T        = uint32_t;
+    using cloud_t  = manifold_test::ManifoldCloud<T>;
+    using metric_t = Manifold_Adaptor<Rn<1>, T, cloud_t, double>;
+    using index_t  = KDTreeSingleIndexAdaptor<metric_t, cloud_t, 1>;
+
+    for (const T base : {T(0), std::numeric_limits<T>::max() - T(20)})
+    {
+        SCOPED_TRACE(base);
+        cloud_t cloud;
+        cloud.pts        = {{base + T(5)}, {base + T(20)}};
+        const T  query[] = {base + T(4)};
+        metric_t metric(cloud);
+        EXPECT_DOUBLE_EQ(metric.evalMetric(query, 0, 1), 1.0);
+        EXPECT_DOUBLE_EQ(metric.evalMetric(query, 1, 1), 256.0);
+
+        index_t            index(1, cloud, {1});
+        index_t::IndexType idx;
+        double             d2;
+        ASSERT_EQ(index.knnSearch(query, 1, &idx, &d2), 1u);
+        EXPECT_EQ(idx, 0u);
+        EXPECT_DOUBLE_EQ(d2, 1.0);
+    }
+}
+
 TEST(manifold, SO2_vs_bruteforce)
 {
     manifold_test::run_bruteforce_check<nanoflann::SO2, double>(3000, 1000, 5);

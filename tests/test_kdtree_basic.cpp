@@ -445,7 +445,7 @@ size_t radius_search_after_repeated_updates()
     const T       e = std::numeric_limits<T>::epsilon();
     for (int i = 0; i < 13; i++)
     {
-        cloud.pts.push_back({(4096 - (1 << (12 - i)) - T(i) * 15 / 32) * e, T(1), T(0)});
+        cloud.pts.push_back({(T(4096 - (1 << (12 - i))) - T(i) * 15 / 32) * e, T(1), T(0)});
     }
     using metric_t = L1_Adaptor<T, PointCloud<T>>;
     KDTreeSingleIndexAdaptor<metric_t, PointCloud<T>, 2> index(
