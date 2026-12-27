@@ -32,6 +32,7 @@
 //  Tests for KDTreeSingleIndexIncrementalAdaptor (single self-balancing tree)
 // ===========================================================================
 
+#include <memory>
 #include <sstream>
 
 #include "test_helpers.h"
@@ -528,6 +529,147 @@ TEST(kdtree_incremental, pushdown_delete_into_killed_region)
     ASSERT_EQ(index.knnSearch(q, 1, &ri, &rd), 1u);
     EXPECT_EQ(ri, newIdx);
     EXPECT_NEAR(rd, 0.0, 1e-9);
+}
+
+// removeBox() kills a whole subtree by flagging only its top node. Removing that
+// node's point again must be a no-op, as for the other points of the subtree:
+// counting it twice made the dead points below it show up in searches again.
+TEST(kdtree_incremental, removePoint_after_removeBox_is_noop)
+{
+    for (const bool inlineRebuild : {true, false})
+    {
+        srand(5);
+        inc_cloud_t    cloud;
+        inc_tree_t     index(3, cloud);
+        const uint32_t N = 2000;
+        for (uint32_t i = 0; i < N; ++i)
+            cloud.pts.push_back(
+                {10.0 * (rand() % 1000) / 1000.0, 10.0 * (rand() % 1000) / 1000.0,
+                 10.0 * (rand() % 1000) / 1000.0});
+        index.setInlineRebuild(inlineRebuild);
+        index.addPoints(0, N - 1);
+
+        inc_tree_t::BoundingBox box;
+        for (int d = 0; d < 3; ++d)
+        {
+            box[d].low  = 2.0;
+            box[d].high = 8.0;
+        }
+        index.removeBox(box);
+
+        std::set<uint32_t>    live;
+        std::vector<uint32_t> removed;
+        for (uint32_t i = 0; i < N; ++i)
+        {
+            bool inside = true;
+            for (int d = 0; d < 3; ++d)
+            {
+                const double v = cloud.kdtree_get_pt(i, d);
+                inside         = inside && v >= box[d].low && v <= box[d].high;
+            }
+            if (inside)
+                removed.push_back(i);
+            else
+                live.insert(i);
+        }
+        ASSERT_FALSE(removed.empty());
+        ASSERT_EQ(index.size(), live.size());
+
+        for (const uint32_t i : removed) index.removePoint(i);
+        EXPECT_EQ(index.size(), live.size());
+
+        const double          q[3] = {5.0, 5.0, 5.0};
+        std::vector<uint32_t> idx(N);
+        std::vector<double>   dist(N);
+        const size_t          n = index.knnSearch(q, N, idx.data(), dist.data());
+        EXPECT_EQ(std::set<uint32_t>(idx.begin(), idx.begin() + n), live);
+    }
+}
+
+// Random mix of every update, where removePoint() also gets points that are
+// already gone: whatever the order, the index must hold exactly the live points.
+TEST(kdtree_incremental, repeated_removals_under_churn)
+{
+    for (const bool inlineRebuild : {true, false})
+    {
+        inc_cloud_t                 cloud;
+        std::unique_ptr<inc_tree_t> index(new inc_tree_t(3, cloud));
+        index->setInlineRebuild(inlineRebuild);
+
+        std::set<uint32_t>                     live;
+        std::mt19937                           g(31);
+        std::uniform_real_distribution<double> U(0.0, 10.0);
+
+        for (int step = 0; step < 300; ++step)
+        {
+            // Small batches after the first one, to insert point by point, also
+            // into the regions killed by the box removals.
+            const uint32_t start = static_cast<uint32_t>(cloud.pts.size());
+            const uint32_t count = step == 0 ? 2000 : 40;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                cloud.pts.push_back({U(g), U(g), U(g)});
+                live.insert(start + i);
+            }
+            index->addPoints(start, start + count - 1);
+
+            // Every few steps, trim the borders instead of removing a small box.
+            const bool              outside = step % 10 == 9;
+            double                  lo[3];
+            double                  hi[3];
+            inc_tree_t::BoundingBox box;
+            for (int d = 0; d < 3; ++d)
+            {
+                lo[d]       = outside ? 0.5 : U(g) - 1.5;
+                hi[d]       = outside ? 9.5 : lo[d] + 3.0;
+                box[d].low  = lo[d];
+                box[d].high = hi[d];
+            }
+            if (outside)
+            {
+                index->removeOutsideBox(box);
+            }
+            else
+            {
+                index->removeBox(box);
+            }
+            for (auto it = live.begin(); it != live.end();)
+            {
+                if (inc_in_box(cloud, *it, lo, hi) != outside)
+                {
+                    it = live.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+
+            // The tombstones must also survive a round trip.
+            if (step % 50 == 49)
+            {
+                std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+                index->saveIndex(ss);
+                index.reset(new inc_tree_t(3, cloud));
+                index->setInlineRebuild(inlineRebuild);
+                index->loadIndex(ss);
+            }
+
+            // Any point ever added: live, removed, or not even stored anymore.
+            for (int i = 0; i < 100; ++i)
+            {
+                const uint32_t victim = static_cast<uint32_t>(g() % cloud.pts.size());
+                index->removePoint(victim);
+                live.erase(victim);
+            }
+
+            ASSERT_EQ(index->size(), live.size()) << "step=" << step;
+            std::vector<uint32_t> stored;
+            index->snapshotLiveIndices(stored);
+            ASSERT_EQ(stored.size(), live.size()) << "step=" << step;
+            ASSERT_EQ(std::set<uint32_t>(stored.begin(), stored.end()), live) << "step=" << step;
+        }
+    }
 }
 
 // ===========================================================================
@@ -1198,5 +1340,75 @@ TEST(kdtree_incremental, async_mt_reports_slots_dropped_by_bulk_add)
         }
     }
     EXPECT_EQ(unreported, 0u);
+}
+
+// A background rebuild takes its points from the active tree, so a wrong count
+// of removals there would bring removed points back, or lose live ones, for good.
+TEST(kdtree_incremental, async_mt_repeated_removals_survive_rebuild)
+{
+    using mt_tree_t = nanoflann::KDTreeSingleIndexIncrementalAdaptorMT<
+        nanoflann::L2_Simple_Adaptor<double, inc_cloud_t>, inc_cloud_t, 3, uint32_t>;
+
+    // Remove either from the active tree only, or while a rebuild is in flight,
+    // so that the removals are replayed on the fresh tree too.
+    for (const bool whileRebuilding : {false, true})
+    {
+        inc_cloud_t cloud;
+        cloud.pts.reserve(10000);  // stable storage for the background reads
+        mt_tree_t index(3, cloud, nanoflann::KDTreeIncrementalIndexParams(), 1.3, 1000);
+
+        std::set<uint32_t>                     live;
+        std::mt19937                           g(17);
+        std::uniform_real_distribution<double> U(0.0, 10.0);
+
+        const auto addBatch = [&](uint32_t count)
+        {
+            const uint32_t start = static_cast<uint32_t>(cloud.pts.size());
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                cloud.pts.push_back({U(g), U(g), U(g)});
+                live.insert(start + i);
+            }
+            index.addPoints(start, start + count - 1);
+        };
+
+        addBatch(5000);
+        ASSERT_TRUE(index.isRebuilding());
+        if (!whileRebuilding)
+        {
+            index.sync();
+        }
+
+        const double           lo[3] = {3.0, 3.0, 3.0};
+        const double           hi[3] = {8.0, 8.0, 8.0};
+        mt_tree_t::BoundingBox box;
+        for (int d = 0; d < 3; ++d)
+        {
+            box[d].low  = lo[d];
+            box[d].high = hi[d];
+        }
+        index.removeBox(box);
+        for (uint32_t i = 0; i < 5000; ++i)
+        {
+            if (inc_in_box(cloud, i, lo, hi))
+            {
+                index.removePoint(i);
+                live.erase(i);
+            }
+        }
+        index.sync();
+
+        // Enough points for a new rebuild, but less than half the live ones: that
+        // would bulk-build the active tree right away.
+        addBatch(1800);
+        ASSERT_TRUE(index.isRebuilding());
+        index.sync();
+
+        EXPECT_EQ(index.physicalSize(), live.size());  // all tombstones dropped
+        EXPECT_EQ(index.size(), live.size());
+        std::vector<uint32_t> stored;
+        index.snapshotLiveIndices(stored);
+        EXPECT_EQ(std::set<uint32_t>(stored.begin(), stored.end()), live);
+    }
 }
 #endif  // NANOFLANN_NO_THREADS
