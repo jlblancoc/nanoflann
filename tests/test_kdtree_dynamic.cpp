@@ -381,6 +381,7 @@ void check_dynamic_vs_bruteforce(
     {
         EXPECT_EQ(dist[i], expected[i].first);
         EXPECT_EQ(live.count(idx[i]), 1u);
+        EXPECT_EQ(metric.evalMetric(query, idx[i], 3), dist[i]);
     }
 
     // Each point within the radius must be found, and only once.
@@ -456,6 +457,38 @@ TEST(kdtree, dynamic_readd_point_moved_out_of_bbox)
 
     const double query[3] = {100.0, 4.9, 0.0};
     check_dynamic_vs_bruteforce(cloud, index, {0, 1, 2, 3}, query);
+}
+
+// The index grows if it gets more points than initially expected.
+TEST(kdtree, dynamic_more_points_than_expected)
+{
+    for (const size_t expected_points : {0, 1, 4, 100})
+    {
+        std::mt19937       rng(1);
+        dyn_cloud_t        cloud;
+        std::set<uint32_t> live;
+        for (uint32_t i = 0; i < 20; i++)
+        {
+            cloud.pts.push_back(random_dyn_point(rng));
+            live.insert(i);
+        }
+        dyn_index_t index(3, cloud, KDTreeSingleIndexAdaptorParams(2), expected_points);
+
+        for (uint32_t i = 20; i < 300; i++)
+        {
+            cloud.pts.push_back(random_dyn_point(rng));
+            index.addPoints(i, i);
+            live.insert(i);
+            if (i % 3 == 0)
+            {
+                index.removePoint(i / 2);
+                live.erase(i / 2);
+            }
+            const dyn_cloud_t::Point q        = random_dyn_point(rng);
+            const double             query[3] = {q.x, q.y, q.z};
+            check_dynamic_vs_bruteforce(cloud, index, live, query);
+        }
+    }
 }
 
 // Recycles slots at random, also while the sub-trees holding the removed points

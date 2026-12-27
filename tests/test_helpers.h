@@ -268,8 +268,12 @@ void rknn_L1_vs_bruteforce_test(
         EXPECT_EQ(resultSet.worstDist(), out_dists_sqr.at(nFound - 1));
     }
 
-    // Brute force neighbors:
+    // Brute force neighbors. A point at the maximum radius may be found or not,
+    // due to rounding errors:
     std::multimap<NUM /*dist*/, size_t /*idx*/> bf_nn;
+    const double                                radiusTolerance = 1e-3;
+    size_t                                      minFound        = 0;
+    size_t                                      maxFound        = 0;
     {
         for (size_t i = 0; i < nSamples; i++)
         {
@@ -277,9 +281,19 @@ void rknn_L1_vs_bruteforce_test(
             for (size_t d = 0; d < DIM; d++)
                 dist += static_cast<NUM>(std::abs(query_pt[d] - samples[i][d]));
 
-            if (dist < maxRadiusSqr) bf_nn.emplace(dist, i);
+            bf_nn.emplace(dist, i);
+            if (dist < maxRadiusSqr - radiusTolerance)
+            {
+                minFound++;
+            }
+            if (dist < maxRadiusSqr + radiusTolerance)
+            {
+                maxFound++;
+            }
         }
     }
+    EXPECT_GE(nFound, std::min(numToSearch, minFound));
+    EXPECT_LE(nFound, std::min(numToSearch, maxFound));
 
     // Keep bruteforce solutions indexed by idx instead of distances,
     // to handle correctly almost or exactly coindicing distances for >=2 NN:
@@ -471,8 +485,12 @@ void rknn_L2_vs_bruteforce_test(
         EXPECT_EQ(resultSet.worstDist(), out_dists_sqr.at(nFound - 1));
     }
 
-    // Brute force neighbors:
+    // Brute force neighbors. A point at the maximum radius may be found or not,
+    // due to rounding errors:
     std::multimap<NUM /*dist*/, size_t /*idx*/> bf_nn;
+    const double                                radiusTolerance = 1e-3;
+    size_t                                      minFound        = 0;
+    size_t                                      maxFound        = 0;
     {
         for (size_t i = 0; i < nSamples; i++)
         {
@@ -480,9 +498,19 @@ void rknn_L2_vs_bruteforce_test(
             for (size_t d = 0; d < DIM; d++)
                 dist += (query_pt[d] - samples[i][d]) * (query_pt[d] - samples[i][d]);
 
-            if (dist <= maxRadiusSqr) bf_nn.emplace(dist, i);
+            bf_nn.emplace(dist, i);
+            if (dist < maxRadiusSqr - radiusTolerance)
+            {
+                minFound++;
+            }
+            if (dist < maxRadiusSqr + radiusTolerance)
+            {
+                maxFound++;
+            }
         }
     }
+    EXPECT_GE(nFound, std::min(numToSearch, minFound));
+    EXPECT_LE(nFound, std::min(numToSearch, maxFound));
 
     // Keep bruteforce solutions indexed by idx instead of distances,
     // to handle correctly almost or exactly coindicing distances for >=2 NN:
