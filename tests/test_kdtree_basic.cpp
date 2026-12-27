@@ -406,6 +406,57 @@ TEST(kdtree, unsigned_radius_search)
     EXPECT_TRUE(found == expected);
 }
 
+namespace
+{
+template <typename Index>
+void check_maximum_representable_knn_distance(Index& index, const int32_t* query, int32_t max_dist)
+{
+    for (size_t capacity : {1u, 2u})
+    {
+        uint32_t                        ids[2]   = {5, 5};
+        int32_t                         dists[2] = {-1, -1};
+        KNNResultSet<int32_t, uint32_t> knn(capacity);
+        knn.init(ids, dists);
+        index.findNeighbors(knn, query);
+        ASSERT_EQ(knn.size(), 1u);
+        EXPECT_EQ(ids[0], 0u);
+        EXPECT_EQ(dists[0], max_dist);
+
+        RKNNResultSet<int32_t, uint32_t> rknn(capacity, max_dist);
+        rknn.init(ids, dists);
+        index.findNeighbors(rknn, query);
+        EXPECT_TRUE(rknn.empty());
+    }
+
+    std::vector<ResultItem<uint32_t, int32_t>> matches;
+    RadiusResultSet<int32_t, uint32_t>         radius(max_dist, matches);
+    index.findNeighbors(radius, query);
+    EXPECT_TRUE(matches.empty());
+}
+}  // namespace
+
+TEST(kdtree, maximum_representable_knn_distance)
+{
+    // The largest representable integer is a valid point distance, not an
+    // exclusive radius limit for a kNN result set that still has free slots.
+    const int32_t max_dist = std::numeric_limits<int32_t>::max();
+    using cloud_t          = PointCloud<int32_t>;
+    using metric_t         = L1_Adaptor<int32_t, cloud_t, int32_t, uint32_t>;
+    cloud_t cloud;
+    cloud.pts.push_back({max_dist, 0, 0});
+    const int32_t query[2] = {0, 0};
+
+    KDTreeSingleIndexAdaptor<metric_t, cloud_t, 2, uint32_t> index(2, cloud);
+    check_maximum_representable_knn_distance(index, query, max_dist);
+
+    KDTreeSingleIndexDynamicAdaptor<metric_t, cloud_t, 2, uint32_t> dynamic(2, cloud);
+    check_maximum_representable_knn_distance(dynamic, query, max_dist);
+
+    KDTreeSingleIndexIncrementalAdaptor<metric_t, cloud_t, 2, uint32_t> incremental(2, cloud);
+    incremental.addPoints(0, 0);
+    check_maximum_representable_knn_distance(incremental, query, max_dist);
+}
+
 TEST(kdtree, rounded_subtree_bound_keeps_closer_point)
 {
     // Both points are at the same exact distance from the query, but their
