@@ -461,7 +461,7 @@ TEST(kdtree, dynamic_readd_point_moved_out_of_bbox)
 // The index grows if it gets more points than initially expected.
 TEST(kdtree, dynamic_more_points_than_expected)
 {
-    for (const size_t expected_points : {1, 4, 100})
+    for (const size_t expected_points : {0, 1, 4, 100})
     {
         std::mt19937       rng(1);
         dyn_cloud_t        cloud;

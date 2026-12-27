@@ -3837,7 +3837,7 @@ class KDTreeSingleIndexDynamicAdaptor
         const size_t                          maximumPointCount = 1000000000U)
         : dataset_(inputData), index_params_(params), distance_(inputData)
     {
-        treeCount_  = static_cast<size_t>(std::log2(maximumPointCount)) + 1;
+        treeCount_  = static_cast<size_t>(std::log2(std::max<size_t>(maximumPointCount, 1))) + 1;
         pointCount_ = 0U;
         dim_        = dimensionality;
         treeIndex_.clear();
