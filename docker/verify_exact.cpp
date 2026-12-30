@@ -358,15 +358,23 @@ void signs_and_bound(int reps)
         }
     }
 }
+
+// The value of an argument, or -1 if it is not a whole number.
+long whole_number(const char* text)
+{
+    char*      end   = nullptr;
+    const long value = std::strtol(text, &end, 10);
+    return end != text && *end == '\0' ? value : -1;
+}
 }  // namespace
 
 int main(int argc, char** argv)
 {
-    const size_t maxN = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 100000;
-    const int    reps = argc > 2 ? std::atoi(argv[2]) : 5;
-    if (maxN < 1000 || reps < 1)
+    const long maxN = argc > 1 ? whole_number(argv[1]) : 100000;
+    const long reps = argc > 2 ? whole_number(argv[2]) : 5;
+    if (maxN < 1000 || maxN > 10000000 || reps < 1 || reps > 1000)
     {
-        std::fprintf(stderr, "usage: verify_exact [largest N, at least 1000] [repetitions, at least 1]\n");
+        std::fprintf(stderr, "usage: verify_exact [largest N, 1000 to 10000000] [repetitions, 1 to 1000]\n");
         return 2;
     }
     using CD          = const double*;
@@ -418,7 +426,7 @@ int main(int argc, char** argv)
         },
         [](CD a, CD b) { return own_linear(a, b, 3) + own_direction(a + 3, b + 3); });
 
-    for (size_t n = 1000; n <= maxN; n *= 10)
+    for (size_t n = 1000; n <= static_cast<size_t>(maxN); n *= 10)
         if (n != 10000) seam(n, n >= 1000000 ? 10 : 30);
     signs_and_bound(reps);
     return 0;

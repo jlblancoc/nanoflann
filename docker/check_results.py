@@ -13,6 +13,23 @@ FAILED = {"exactness": [], "naive recall": [], "timing": []}
 TABLE2 = {"SO2": (1.0, 0.005, 1399), "S2": (1.0, 0, 493), "SO3": (0.50, 0.04, 27.6),
           "SE3": (0.49, 0.04, 54.7), "SO3xSO3": (0.26, 0.04, 8.7)}
 
+SPACES = [*TABLE2, "SE2", "T2", "R3xS2"]
+INDEXES = ("R3_sync", "SE3_sync", "R3_async", "SE3_async")
+
+
+def expected(tab):
+    """Exactness results that a complete run writes; the largest N is that of the table."""
+    largest = max([int(key[2]) for key in tab if key[0] == "table2"], default=1000)
+    sizes = [10**k for k in range(3, 10) if 10**k <= largest]
+    keys = [("table2", space, str(n), "recall_ours") for space in SPACES for n in sizes]
+    if largest >= 10000:
+        keys += [("table2", space, "10000", "recall8_ours") for space in SPACES]
+    keys += [("seam", "SO2", str(n), "recall_ours_min") for n in sizes if n != 10000]
+    keys += [("signs", "SO3", "100000", f"recall_ours_{mode}")
+             for mode in ("random", "canonical", "continuous")]
+    keys += [("bound", "SO3", "100000", "recall_loose")]
+    return keys
+
 
 def load(folder):
     tab = {}
@@ -41,10 +58,13 @@ def main():
     for (test, space, _, metric), value in tab.items():
         if metric.startswith(("recall_ours", "recall8_ours", "recall_loose", "recall5", "live_count")):
             ours.setdefault(f"{test} {space}", []).append(value)
-    for space in ("R3_sync", "SE3_sync", "R3_async", "SE3_async"):
-        if not any(key[1] == space for key in tab):
-            print(f"  FAIL no results of the incremental index {space}")
-            FAILED["exactness"].append(f"{space} missing")
+    missing = [" ".join(key) for key in expected(tab) if key not in tab]
+    churn = {(key[1], key[3]) for key in tab if key[0] == "churn"}
+    missing += [f"churn {space} {metric}" for space in INDEXES
+                for metric in ("recall5", "live_count_ok") if (space, metric) not in churn]
+    for name in missing:
+        print(f"  FAIL no result for {name}")
+        FAILED["exactness"].append(f"no {name}")
     for name, values in ours.items():
         check("exactness", f"{name} ({len(values)} values, lowest)", min(values), 1, 1, 1)
 

@@ -222,3 +222,10 @@ CodeRabbit pointed out two mistakes in our scripts; both were right.
 
 Tested with a program that stops at once in place of `verify_incremental`, with an empty `churn.csv`, and with `REPS` 0, -1 and `abc`.
 The normal run (N up to 10⁵, load 5.8 to 6.9) has the same outcome as before: exactness PASS, naive recall PASS, timing FAIL (block bound 5.4 times).
+
+Second automatic review, three more points of the same kind, all right:
+- `check_results.py` now has the list of all exactness results that a complete run writes, and a missing one gives `exactness: FAIL`. Tested by removing each of the
+  46 rows (N up to 10⁵) and 55 rows (N up to 10⁶) in turn: every case is reported, and the complete files pass.
+- `MAX_N` and `REPS` must be whole numbers in a fixed range. Tested with -1, 999, 10²⁰, `1e5`, an empty value, 0, `abc` and `3x`.
+
+The normal run (load 0.8 to 1.4) has the same outcome as before; the timing check fails for the block bound (5.5 times).
