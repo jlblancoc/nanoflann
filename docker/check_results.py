@@ -41,6 +41,10 @@ def main():
     for (test, space, _, metric), value in tab.items():
         if metric.startswith(("recall_ours", "recall8_ours", "recall_loose", "recall5", "live_count")):
             ours.setdefault(f"{test} {space}", []).append(value)
+    for space in ("R3_sync", "SE3_sync", "R3_async", "SE3_async"):
+        if not any(key[1] == space for key in tab):
+            print(f"  FAIL no results of the incremental index {space}")
+            FAILED["exactness"].append(f"{space} missing")
     for name, values in ours.items():
         check("exactness", f"{name} ({len(values)} values, lowest)", min(values), 1, 1, 1)
 

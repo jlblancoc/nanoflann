@@ -212,3 +212,13 @@ N = 3·10⁵; the current one has 15.1 and 29.0 µs. This gives 6.3 times for N 
 **nigh's metric.** On the data of `bench_manifold` (same generator and seeds) nigh returns the nearest pose of its own metric in all 2000 queries for
 N = 10³, 10⁴ and 10⁵. Its choice is that of nanoflann in 0.846, 0.851, 0.841 of the queries with `SE3Space<double>`, and in 0.588, 0.551, 0.561 with
 `SE3Space<double, 2>`, which is ‖Δt‖ + θ.
+
+## Changes after the automatic review (2026-12-30)
+
+CodeRabbit pointed out two mistakes in our scripts; both were right.
+- If `verify_incremental` stopped without output, its checks were left out without a message, and the exactness line still said `PASS`. Now the demo ends with
+  `RESULT: FAIL`, and `check_results.py` asks for results of all four incremental indexes.
+- `REPS=0`, negative or non-numeric values made `verify_exact` crash. Now it prints its usage and stops; the same for `MAX_N` below 1000.
+
+Tested with a program that stops at once in place of `verify_incremental`, with an empty `churn.csv`, and with `REPS` 0, -1 and `abc`.
+The normal run (N up to 10⁵, load 5.8 to 6.9) has the same outcome as before: exactness PASS, naive recall PASS, timing FAIL (block bound 5.4 times).

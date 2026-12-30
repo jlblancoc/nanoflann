@@ -364,6 +364,11 @@ int main(int argc, char** argv)
 {
     const size_t maxN = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 100000;
     const int    reps = argc > 2 ? std::atoi(argv[2]) : 5;
+    if (maxN < 1000 || reps < 1)
+    {
+        std::fprintf(stderr, "usage: verify_exact [largest N, at least 1000] [repetitions, at least 1]\n");
+        return 2;
+    }
     using CD          = const double*;
     std::puts("test,space,N,metric,value");
 
