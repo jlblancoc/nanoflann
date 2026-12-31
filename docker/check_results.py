@@ -17,9 +17,14 @@ SPACES = [*TABLE2, "SE2", "T2", "R3xS2"]
 INDEXES = ("R3_sync", "SE3_sync", "R3_async", "SE3_async")
 
 
+def largest_size(tab):
+    """Largest data set of the run (MAX_N)."""
+    return max([int(key[2]) for key in tab if key[0] == "table2"], default=1000)
+
+
 def expected(tab):
-    """Exactness results that a complete run writes; the largest N is that of the table."""
-    largest = max([int(key[2]) for key in tab if key[0] == "table2"], default=1000)
+    """Exactness results that a complete run writes."""
+    largest = largest_size(tab)
     sizes = [10**k for k in range(3, 10) if 10**k <= largest]
     keys = [("table2", space, str(n), "recall_ours") for space in SPACES for n in sizes]
     if largest >= 10000:
@@ -43,6 +48,10 @@ def load(folder):
 
 
 def check(group, name, value, low, high, paper):
+    if value is None:
+        print(f"  FAIL no result for {name}")
+        FAILED[group].append(f"no {name}")
+        return
     good = low <= value <= high
     print(f"  {'ok  ' if good else 'FAIL'} {name}: {value:.4g} "
           f"(paper {paper}, allowed {low:.4g} to {high:.4g})")
@@ -69,28 +78,30 @@ def main():
         check("exactness", f"{name} ({len(values)} values, lowest)", min(values), 1, 1, 1)
 
     print("Euclidean tree on the raw coordinates (naive recall)")
-    full = ("table2", "SO3", "1000000", "speedup") in tab
+    full = largest_size(tab) >= 1000000
     if full:
         for space, (recall, tol, _) in TABLE2.items():
-            value = tab["table2", space, "1000000", "recall_naive"]
+            value = tab.get(("table2", space, "1000000", "recall_naive"))
             check("naive recall", f"{space} N=1000000", value, recall - tol, min(1, recall + tol), recall)
-    for (test, _, size, metric), value in tab.items():
-        if test == "seam" and metric == "recall_naive_mean":
+    for test, space, size, _ in expected(tab):
+        if test == "seam":
+            value = tab.get((test, space, size, "recall_naive_mean"))
             check("naive recall", f"SO2 near the seam N={size}, mean", value, 0.94, 0.99, "0.97/0.99/0.88")
     sign = {k[3]: v for k, v in tab.items() if k[0] in ("signs", "bound")}
-    check("naive recall", "SO3 random signs", sign["recall_naive_random"], 0.45, 0.53, 0.49)
-    check("naive recall", "SO3 canonical signs", sign["recall_naive_canonical"], 0.97, 1, 0.99)
+    check("naive recall", "SO3 random signs", sign.get("recall_naive_random"), 0.45, 0.53, 0.49)
+    check("naive recall", "SO3 canonical signs", sign.get("recall_naive_canonical"), 0.97, 1, 0.99)
 
     print("Timing")
     if full:
         for space, (_, _, speedup) in TABLE2.items():
-            value = tab["table2", space, "1000000", "speedup"]
+            value = tab.get(("table2", space, "1000000", "speedup"))
             check("timing", f"speed-up over brute force {space}", value, speedup / 2, speedup * 2, speedup)
     else:
         print("       Table II not compared (needs MAX_N=1000000)")
-    times = [v for k, v in sign.items() if k.startswith("t_us_")]
-    check("timing", "slowest / fastest sign convention", max(times) / min(times), 1, 1.25, "< 1.06")
-    check("timing", "without / with the block bound", sign["ratio_loose_block"], 15, 60, 30)
+    times = [sign.get(f"t_us_{mode}") for mode in ("random", "canonical", "continuous")]
+    ratio = None if None in times else max(times) / min(times)
+    check("timing", "slowest / fastest sign convention", ratio, 1, 1.25, "< 1.06")
+    check("timing", "without / with the block bound", sign.get("ratio_loose_block"), 15, 60, 30)
 
     for group, names in FAILED.items():
         print(f"[demo] {group}: {'FAIL (' + '; '.join(names) + ')' if names else 'PASS'}")
