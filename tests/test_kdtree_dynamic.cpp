@@ -1091,3 +1091,252 @@ TEST(kdtree, saveload_version_mismatch)
         KDTreeSingleIndexAdaptorParams(10, KDTreeSingleIndexAdaptorFlags::SkipInitialBuildIndex));
     EXPECT_THROW(index.loadIndex(ss), std::runtime_error);
 }
+
+namespace
+{
+template <typename T>
+struct DynamicBoxCloud
+{
+    std::vector<std::vector<T>> pts;
+
+    size_t kdtree_get_point_count() const { return pts.size(); }
+    T      kdtree_get_pt(size_t idx, size_t dim) const { return pts[idx][dim]; }
+    template <class BBOX>
+    bool kdtree_get_bbox(BBOX&) const
+    {
+        return false;
+    }
+};
+
+template <typename I>
+void resizeDynamicBox(std::vector<I>& box, size_t dims, const I& value)
+{
+    box.assign(dims, value);
+}
+
+template <typename I, size_t N>
+void resizeDynamicBox(std::array<I, N>& box, size_t, const I& value)
+{
+    box.fill(value);
+}
+
+template <typename Tree, typename T>
+typename Tree::BoundingBox makeDynamicBox(
+    size_t dims, const std::vector<T>& lo, const std::vector<T>& hi)
+{
+    typename Tree::BoundingBox box{};
+    typename Tree::Interval    interval;
+    interval.low  = lo[0];
+    interval.high = hi[0];
+    resizeDynamicBox(box, dims, interval);
+    for (size_t d = 0; d < dims; ++d)
+    {
+        box[d].low  = lo[d];
+        box[d].high = hi[d];
+    }
+    return box;
+}
+
+template <typename Tree, typename Cloud, typename Index>
+std::vector<Index> checkDynamicBox(
+    const Tree& tree, const Cloud& cloud, const std::vector<bool>& live,
+    const typename Tree::BoundingBox& box, size_t dims)
+{
+    std::vector<Index>             got;
+    nanoflann::BoxResultSet<Index> result(got);
+    const size_t                   n = tree.findWithinBox(result, box);
+    std::vector<Index>             expected;
+    for (size_t i = 0; i < live.size(); ++i)
+    {
+        if (!live[i]) continue;
+        bool inside = true;
+        for (size_t d = 0; d < dims; ++d)
+        {
+            const auto v = cloud.kdtree_get_pt(i, d);
+            if (v < box[d].low || v > box[d].high) inside = false;
+        }
+        if (inside) expected.push_back(static_cast<Index>(i));
+    }
+    std::sort(got.begin(), got.end());
+    EXPECT_EQ(n, expected.size());
+    EXPECT_EQ(got, expected);
+    return got;
+}
+
+template <typename Index>
+struct LimitedDynamicBoxResult
+{
+    std::vector<Index> indices;
+    size_t             limit = 0;
+    size_t             calls = 0;
+
+    bool addPoint(int, Index idx)
+    {
+        ++calls;
+        if (indices.size() < limit) indices.push_back(idx);
+        return indices.size() < limit;
+    }
+    size_t size() const { return indices.size(); }
+};
+
+template <typename T, int DIM, typename Index>
+void dynamicBoxRandomTest(int dims)
+{
+    using Cloud  = DynamicBoxCloud<T>;
+    using Metric = L2_Simple_Adaptor<T, Cloud>;
+    using Tree   = KDTreeSingleIndexDynamicAdaptor<Metric, Cloud, DIM, Index>;
+
+    Cloud             cloud;
+    std::vector<bool> live;
+    const size_t      dim = static_cast<size_t>(dims);
+    Tree              tree(dims, cloud, KDTreeSingleIndexAdaptorParams(4), 2);
+    std::mt19937      rng(1234);
+    const auto coord = [&rng]() -> T { return static_cast<T>(static_cast<int>(rng() % 21) - 10); };
+    const std::vector<T> allLo(dim, static_cast<T>(-100));
+    const std::vector<T> allHi(dim, static_cast<T>(100));
+    const auto           all = makeDynamicBox<Tree>(dim, allLo, allHi);
+
+    // A new, empty index.
+    checkDynamicBox<Tree, Cloud, Index>(tree, cloud, live, all, dim);
+
+    for (int step = 0; step < 180; ++step)
+    {
+        const unsigned action = step < 5 ? 0u : static_cast<unsigned>(rng() % 10);
+        if (action < 5)
+        {
+            std::vector<T> p(dim);
+            for (size_t d = 0; d < dim; ++d) p[d] = coord();
+            cloud.pts.push_back(p);
+            live.push_back(true);
+            const Index i = static_cast<Index>(cloud.pts.size() - 1);
+            tree.addPoints(i, i);
+        }
+        else if (action < 8)
+        {
+            const size_t i = rng() % cloud.pts.size();
+            tree.removePoint(i);
+            live[i] = false;
+        }
+        else
+        {
+            // Re-add a point, possibly at different coordinates.
+            const size_t i = rng() % cloud.pts.size();
+            if (action == 9)
+                for (size_t d = 0; d < dim; ++d) cloud.pts[i][d] = coord();
+            tree.addPoints(static_cast<Index>(i), static_cast<Index>(i));
+            live[i] = true;
+        }
+
+        checkDynamicBox<Tree, Cloud, Index>(tree, cloud, live, all, dim);
+
+        std::vector<T> lo(dim), hi(dim);
+        for (size_t d = 0; d < dim; ++d)
+        {
+            lo[d] = coord();
+            hi[d] = coord();
+            if (lo[d] > hi[d]) std::swap(lo[d], hi[d]);
+        }
+        checkDynamicBox<Tree, Cloud, Index>(
+            tree, cloud, live, makeDynamicBox<Tree>(dim, lo, hi), dim);
+    }
+
+    // Degenerate box around one existing point, inverted box, and disjoint box.
+    checkDynamicBox<Tree, Cloud, Index>(
+        tree, cloud, live, makeDynamicBox<Tree>(dim, cloud.pts[3], cloud.pts[3]), dim);
+    EXPECT_TRUE((checkDynamicBox<Tree, Cloud, Index>(
+                     tree, cloud, live, makeDynamicBox<Tree>(dim, allHi, allLo), dim)
+                     .empty()));
+    const std::vector<T> farLo(dim, static_cast<T>(50));
+    EXPECT_TRUE((checkDynamicBox<Tree, Cloud, Index>(
+                     tree, cloud, live, makeDynamicBox<Tree>(dim, farLo, allHi), dim)
+                     .empty()));
+
+    const std::vector<Index> expected =
+        checkDynamicBox<Tree, Cloud, Index>(tree, cloud, live, all, dim);
+
+    // Early termination must apply across all sub-trees.
+    for (size_t limit = 0; limit <= 6; ++limit)
+    {
+        LimitedDynamicBoxResult<Index> limited;
+        limited.limit = limit;
+        EXPECT_EQ(tree.findWithinBox(limited, all), limit);
+        EXPECT_EQ(limited.calls, limit == 0 ? size_t(1) : limit);
+        for (size_t k = 0; k < limited.indices.size(); ++k)
+            EXPECT_TRUE(std::binary_search(expected.begin(), expected.end(), limited.indices[k]));
+    }
+
+    // A custom result set may already contain results.
+    {
+        LimitedDynamicBoxResult<Index> accumulated;
+        accumulated.limit = 10000;
+        accumulated.indices.push_back(static_cast<Index>(999));
+        EXPECT_EQ(tree.findWithinBox(accumulated, all), expected.size() + 1);
+        EXPECT_EQ(accumulated.indices.front(), static_cast<Index>(999));
+    }
+
+    for (size_t i = 0; i < cloud.pts.size(); ++i)
+    {
+        tree.removePoint(i);
+        live[i] = false;
+    }
+    EXPECT_TRUE((checkDynamicBox<Tree, Cloud, Index>(tree, cloud, live, all, dim).empty()));
+    tree.addPoints(0, static_cast<Index>(cloud.pts.size() - 1));
+    std::fill(live.begin(), live.end(), true);
+    checkDynamicBox<Tree, Cloud, Index>(tree, cloud, live, all, dim);
+}
+}  // namespace
+
+TEST(kdtree, dynamic_findWithinBox)
+{
+    dynamicBoxRandomTest<double, 3, uint32_t>(3);
+    dynamicBoxRandomTest<float, 1, size_t>(1);
+    dynamicBoxRandomTest<double, -1, size_t>(2);
+    dynamicBoxRandomTest<float, -1, uint32_t>(5);
+    dynamicBoxRandomTest<int, 2, uint32_t>(2);
+}
+
+TEST(kdtree, dynamic_findWithinBox_matches_static)
+{
+    using Cloud   = DynamicBoxCloud<double>;
+    using Metric  = L2_Adaptor<double, Cloud>;
+    using Dynamic = KDTreeSingleIndexDynamicAdaptor<Metric, Cloud, 2>;
+    using Static  = KDTreeSingleIndexAdaptor<Metric, Cloud, 2>;
+
+    Cloud cloud;
+    cloud.pts = {{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0.5, 0.5}, {1.5, 0.5}, {-0.5, 0.5}};
+    const Dynamic           dyn(2, cloud, KDTreeSingleIndexAdaptorParams(1));
+    const std::vector<bool> live(cloud.pts.size(), true);
+    const auto              box =
+        makeDynamicBox<Dynamic>(2, std::vector<double>{0, 0}, std::vector<double>{1, 1});
+
+    const auto staticBox =
+        makeDynamicBox<Static>(2, std::vector<double>{0, 0}, std::vector<double>{1, 1});
+    Static                            st(2, cloud, KDTreeSingleIndexAdaptorParams(1));
+    std::vector<uint32_t>             staticIndices;
+    nanoflann::BoxResultSet<uint32_t> staticResult(staticIndices);
+    ASSERT_EQ(st.findWithinBox(staticResult, staticBox), size_t(5));
+    std::sort(staticIndices.begin(), staticIndices.end());
+
+    for (int repeat = 0; repeat < 3; ++repeat)
+    {
+        const auto got = checkDynamicBox<Dynamic, Cloud, uint32_t>(dyn, cloud, live, box, 2);
+        EXPECT_EQ(got, staticIndices);
+    }
+
+    LimitedDynamicBoxResult<uint32_t> limited;
+    limited.limit = 2;
+    EXPECT_EQ(st.findWithinBox(limited, staticBox), size_t(2));
+    EXPECT_EQ(limited.calls, size_t(2));
+
+    Static unbuilt(
+        2, cloud,
+        KDTreeSingleIndexAdaptorParams(1, KDTreeSingleIndexAdaptorFlags::SkipInitialBuildIndex));
+    EXPECT_THROW((void)unbuilt.findWithinBox(staticResult, staticBox), std::runtime_error);
+
+    Cloud   empty;
+    Dynamic emptyDyn(2, empty);
+    Static  emptySt(2, empty);
+    staticIndices.clear();
+    EXPECT_EQ(emptyDyn.findWithinBox(staticResult, box), size_t(0));
+    EXPECT_EQ(emptySt.findWithinBox(staticResult, staticBox), size_t(0));
+}
