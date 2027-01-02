@@ -2024,6 +2024,53 @@ class KDTreeBaseClass
      *  this to skip tombstoned (removed) points. */
     NANOFLANN_NODISCARD bool isActive(IndexType /*idx*/) const { return true; }
 
+   protected:
+    /** Adds the live points of this tree that lie inside \a bbox to \a result.
+     *  Returns false if the result set stopped the search. */
+    template <typename RESULTSET>
+    bool searchBox(RESULTSET& result, const BoundingBox& bbox) const
+    {
+        const Derived&           obj = static_cast<const Derived&>(*this);
+        std::stack<NodeConstPtr> stack;
+        stack.push(nodes_.data());
+        while (!stack.empty())
+        {
+            const NodeConstPtr node = stack.top();
+            stack.pop();
+            if (node->isLeaf())
+            {
+                for (Offset i = node->node_type.lr.left; i < node->node_type.lr.right; ++i)
+                {
+                    const IndexType idx = vAcc_[i];
+                    if (!obj.isActive(idx)) continue;
+                    bool            inside = true;
+                    const Dimension dims   = static_cast<Dimension>(veclen(obj));
+                    for (Dimension d = 0; d < dims; ++d)
+                    {
+                        const auto point = obj.dataset_.kdtree_get_pt(idx, d);
+                        if (point < bbox[d].low || point > bbox[d].high)
+                        {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    if (inside && !result.addPoint(0, idx)) return false;
+                }
+            }
+            else
+            {
+                const Dimension idx        = node->node_type.sub.divfeat;
+                const auto      low_bound  = node->node_type.sub.divlow;
+                const auto      high_bound = node->node_type.sub.divhigh;
+
+                if (bbox[idx].low <= low_bound) stack.push(node + 1);
+                if (bbox[idx].high >= high_bound) stack.push(node + node->child2);
+            }
+        }
+        return true;
+    }
+
+   public:
     /** Computes the bounding box of the points currently in the index.
      *  Uses size_ (set by buildIndex before this is called) so the result is
      *  correct for both the static and dynamic adaptors. */
@@ -3213,41 +3260,7 @@ class KDTreeSingleIndexAdaptor
                 "[nanoflann] findWithinBox() called before building the "
                 "index.");
 
-        std::stack<NodeConstPtr> stack;
-        stack.push(Base::nodes_.data());
-
-        while (!stack.empty())
-        {
-            const NodeConstPtr node = stack.top();
-            stack.pop();
-
-            // If this is a leaf node, then do check and return.
-            if (node->isLeaf())
-            {
-                for (Offset i = node->node_type.lr.left; i < node->node_type.lr.right; ++i)
-                {
-                    if (contains(bbox, Base::vAcc_[i]))
-                    {
-                        if (!result.addPoint(0, Base::vAcc_[i]))
-                        {
-                            // the resultset doesn't want to receive any more
-                            // points, we're done searching!
-                            return result.size();
-                        }
-                    }
-                }
-            }
-            else
-            {
-                const Dimension idx        = node->node_type.sub.divfeat;
-                const auto      low_bound  = node->node_type.sub.divlow;
-                const auto      high_bound = node->node_type.sub.divhigh;
-
-                if (bbox[idx].low <= low_bound) stack.push(node + 1);
-                if (bbox[idx].high >= high_bound) stack.push(node + node->child2);
-            }
-        }
-
+        Base::template searchBox<RESULTSET>(result, bbox);
         return result.size();
     }
 
@@ -3602,6 +3615,15 @@ class KDTreeSingleIndexDynamicAdaptor_
         return result.full();
     }
 
+    /** Internal: adds this sub-tree's live points inside \a bbox to \a result.
+     *  Returns false if the result set stopped the search. */
+    template <typename RESULTSET>
+    bool searchWithinBox(RESULTSET& result, const BoundingBox& bbox) const
+    {
+        if (this->size(*this) == 0 || Base::nodes_.empty()) return true;
+        return Base::template searchBox<RESULTSET>(result, bbox);
+    }
+
     /** Like findNeighbors(), but without sorting the results, and returning
      *  false if the result set stopped the search (its addPoint() returned
      *  false), so KDTreeSingleIndexDynamicAdaptor does not search the next
@@ -3757,6 +3779,14 @@ class KDTreeSingleIndexDynamicAdaptor
     using Size   = typename KDTreeSingleIndexDynamicAdaptor_<Distance, DatasetAdaptor, DIM>::Size;
     using Dimension =
         typename KDTreeSingleIndexDynamicAdaptor_<Distance, DatasetAdaptor, DIM>::Dimension;
+
+    /** One axis of a bounding box, as in KDTreeSingleIndexAdaptor. */
+    using Interval = typename KDTreeSingleIndexDynamicAdaptor_<
+        Distance, DatasetAdaptor, DIM, IndexType>::Interval;
+    /** Define "BoundingBox" as a fixed-size or variable-size container
+     * depending on "DIM" */
+    using BoundingBox = typename KDTreeSingleIndexDynamicAdaptor_<
+        Distance, DatasetAdaptor, DIM, IndexType>::BoundingBox;
 
    protected:
     Size leaf_max_size_;
@@ -4008,6 +4038,32 @@ class KDTreeSingleIndexDynamicAdaptor
             result.sort();
         }
         return result.full();
+    }
+
+    /**
+     * Find all live points contained within the specified bounding box, as in
+     * KDTreeSingleIndexAdaptor::findWithinBox(). Their indices are stored
+     * inside the result object.
+     *
+     * \tparam RESULTSET A result set such as BoxResultSet<IndexType>. If
+     *         result.addPoint() returns false, the search stops.
+     * \return Number of points found within the bounding box.
+     * \sa findNeighbors, radiusSearch
+     *
+     * \note The search is inclusive - points on the boundary are included.
+     *       Points removed with removePoint() are not returned.
+     */
+    template <typename RESULTSET>
+    NANOFLANN_NODISCARD Size findWithinBox(RESULTSET& result, const BoundingBox& bbox) const
+    {
+        bool any = false;
+        for (size_t i = 0; i < treeCount_; i++)
+        {
+            if (index_[i].size(index_[i]) == 0) continue;
+            any = true;
+            if (!index_[i].searchWithinBox(result, bbox)) break;
+        }
+        return any ? static_cast<Size>(result.size()) : 0;
     }
 
     /** Find the \a num_closest nearest neighbors to \a query_point, as in
