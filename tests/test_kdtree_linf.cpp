@@ -380,3 +380,121 @@ TEST(kdtree_linf, incremental_fixed_dim_vs_bruteforce)
     incremental_vs_bruteforce<3>(3);
     incremental_vs_bruteforce<6>(6);
 }
+
+namespace
+{
+template <typename T>
+void check_linf_evalMetric_lanes_and_edges()
+{
+    const size_t dims[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 31, 32, 33, 64, 65};
+    for (const size_t dim : dims)
+    {
+        LinfCloud<T> cloud;
+        cloud.pts.assign(1, std::vector<T>(dim, T(0)));
+        std::vector<T>                              q(dim, T(0));
+        nanoflann::Linf_Adaptor<T, LinfCloud<T>, T> metric(cloud);
+
+        // Empty / all-zero (including -0.0) must return +0.0.
+        if (dim == 0)
+        {
+            const T dummy = T(0);
+            const T got   = metric.evalMetric(&dummy, 0, 0);
+            EXPECT_EQ(got, T(0));
+            EXPECT_FALSE(std::signbit(got));
+            continue;
+        }
+        std::fill(cloud.pts[0].begin(), cloud.pts[0].end(), T(-0.0));
+        std::fill(q.begin(), q.end(), T(-0.0));
+        {
+            const T got = metric.evalMetric(q.data(), 0, dim);
+            EXPECT_EQ(got, T(0));
+            EXPECT_FALSE(std::signbit(got));
+        }
+
+        // Place the unique maximum at every coordinate index (covers every lane
+        // and every tail remainder position).
+        for (size_t pos = 0; pos < dim; ++pos)
+        {
+            for (size_t i = 0; i < dim; ++i)
+            {
+                cloud.pts[0][i] = static_cast<T>(i % 5);
+                q[i]            = static_cast<T>((i % 5) + 1);
+            }
+            const T peak = static_cast<T>(100 + pos);
+            q[pos]       = cloud.pts[0][pos] - peak;
+            EXPECT_EQ(metric.evalMetric(q.data(), 0, dim), peak);
+        }
+
+        // NaN must be ignored (matching `if (diff > result) result = diff`), both
+        // alone and alongside a finite maximum, and +Inf must win over finite values.
+        for (size_t pos = 0; pos < std::min<size_t>(dim, 10); ++pos)
+        {
+            std::fill(cloud.pts[0].begin(), cloud.pts[0].end(), T(0));
+            std::fill(q.begin(), q.end(), T(0));
+            q[pos] = std::numeric_limits<T>::quiet_NaN();
+            EXPECT_EQ(metric.evalMetric(q.data(), 0, dim), T(0));
+
+            if (dim > 1)
+            {
+                const size_t finPos = (pos + 1) % dim;
+                q[finPos]           = T(-17.5);
+                EXPECT_EQ(metric.evalMetric(q.data(), 0, dim), T(17.5));
+            }
+            if (dim >= 8)
+            {
+                // Finite values in the same lane (pos +/- 4 and pos +/- 2) must
+                // survive a NaN in that lane.
+                std::fill(q.begin(), q.end(), T(0));
+                q[pos]             = std::numeric_limits<T>::quiet_NaN();
+                q[(pos + 4) % dim] = T(21.25);
+                EXPECT_EQ(metric.evalMetric(q.data(), 0, dim), T(21.25));
+
+                std::fill(q.begin(), q.end(), T(0));
+                q[pos]             = T(19.5);
+                q[(pos + 2) % dim] = std::numeric_limits<T>::quiet_NaN();
+                EXPECT_EQ(metric.evalMetric(q.data(), 0, dim), T(19.5));
+            }
+
+            q[pos] = std::numeric_limits<T>::infinity();
+            EXPECT_TRUE(std::isinf(metric.evalMetric(q.data(), 0, dim)));
+        }
+    }
+}
+}  // namespace
+
+TEST(kdtree_linf, evalMetric_high_dim_lanes_and_edges)
+{
+    check_linf_evalMetric_lanes_and_edges<float>();
+    check_linf_evalMetric_lanes_and_edges<double>();
+
+    // Unsigned elements with signed wider DistanceType across lane/tail boundaries.
+    for (const size_t dim : {size_t(0), size_t(3), size_t(7), size_t(8), size_t(9), size_t(19)})
+    {
+        LinfCloud<uint8_t> cloud;
+        cloud.pts.assign(1, std::vector<uint8_t>(dim, uint8_t(10)));
+        std::vector<uint8_t>                                          q(dim, uint8_t(12));
+        nanoflann::Linf_Adaptor<uint8_t, LinfCloud<uint8_t>, int32_t> metric(cloud);
+        if (dim == 0)
+        {
+            const uint8_t dummy = 0;
+            EXPECT_EQ(metric.evalMetric(&dummy, 0, 0), 0);
+            continue;
+        }
+        for (size_t pos = 0; pos < dim; ++pos)
+        {
+            std::fill(cloud.pts[0].begin(), cloud.pts[0].end(), uint8_t(10));
+            std::fill(q.begin(), q.end(), uint8_t(12));
+            cloud.pts[0][pos] = 250;
+            q[pos]            = 3;
+            EXPECT_EQ(metric.evalMetric(q.data(), 0, dim), 247);
+        }
+    }
+}
+
+TEST(kdtree_linf, high_dim_static_vs_bruteforce)
+{
+    static_vs_bruteforce<float, float, -1>(256, 16, 8, 20, 0.25f, 41);
+    static_vs_bruteforce<float, float, -1>(256, 33, 8, 20, 0.25f, 42);
+    static_vs_bruteforce<double, double, -1>(256, 17, 8, 100, 0.05, 43);
+    static_vs_bruteforce<double, double, -1>(256, 64, 8, 100, 0.05, 44);
+}

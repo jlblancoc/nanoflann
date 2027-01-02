@@ -1024,11 +1024,48 @@ struct Linf_Adaptor
     inline DistanceType evalMetric(
         const T* NANOFLANN_RESTRICT a, const IndexType b_idx, size_t size) const
     {
-        DistanceType result = DistanceType();
-        for (size_t i = 0; i < size; ++i)
+        DistanceType     result = DistanceType();
+        constexpr size_t kLanes = (sizeof(DistanceType) <= 4) ? 4 : 2;
+        if (size < 2 * kLanes)
+        {
+            for (size_t i = 0; i < size; ++i)
+            {
+                const DistanceType diff = std::abs(
+                    detail::diff_as<DistanceType>(a[i], data_source.kdtree_get_pt(b_idx, i)));
+                if (diff > result) result = diff;
+            }
+            return result;
+        }
+
+        // Accumulate independent 128-bit-wide lanes to break the loop-carried
+        // max dependency chain and allow auto-vectorization while keeping exact
+        // IEEE-754 semantics (all accumulators start at +0 and ignore NaNs via >).
+        DistanceType acc[kLanes];
+        for (size_t k = 0; k < kLanes; ++k) acc[k] = DistanceType();
+
+        const size_t limit = size & ~(kLanes - 1);
+        size_t       d     = 0;
+        for (; d < limit; d += kLanes)
+        {
+            DistanceType diff[kLanes];
+            for (size_t k = 0; k < kLanes; ++k)
+            {
+                const T bk = data_source.kdtree_get_pt(b_idx, d + k);
+                diff[k]    = std::abs(detail::diff_as<DistanceType>(a[d + k], bk));
+            }
+            for (size_t k = 0; k < kLanes; ++k)
+            {
+                acc[k] = (diff[k] > acc[k]) ? diff[k] : acc[k];
+            }
+        }
+        for (size_t k = 0; k < kLanes; ++k)
+        {
+            if (acc[k] > result) result = acc[k];
+        }
+        for (; d < size; ++d)
         {
             const DistanceType diff =
-                std::abs(detail::diff_as<DistanceType>(a[i], data_source.kdtree_get_pt(b_idx, i)));
+                std::abs(detail::diff_as<DistanceType>(a[d], data_source.kdtree_get_pt(b_idx, d)));
             if (diff > result) result = diff;
         }
         return result;
